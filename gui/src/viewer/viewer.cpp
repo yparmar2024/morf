@@ -86,7 +86,11 @@ namespace Morf {
                     exitRequested = true;
                 }
             } else {
-                rlViewport(0, 0, GetScreenWidth() / 2, GetScreenHeight());
+                // OpenGL viewports use framebuffer pixels; GUI and mouse coordinates use window units.
+                const int renderWidth = GetRenderWidth();
+                const int renderHeight = GetRenderHeight();
+                const int leftWidth = renderWidth / 2;
+                rlViewport(0, 0, leftWidth, renderHeight);
                 BeginMode3D(camera_);
 
                 rlMatrixMode(RL_PROJECTION);
@@ -104,7 +108,7 @@ namespace Morf {
 
                 EndMode3D();
 
-                rlViewport(GetScreenWidth() / 2, 0, GetScreenWidth() / 2, GetScreenHeight());
+                rlViewport(leftWidth, 0, renderWidth - leftWidth, renderHeight);
                 BeginMode3D(camera_);
 
                 rlMatrixMode(RL_PROJECTION);
@@ -118,7 +122,7 @@ namespace Morf {
 
                 EndMode3D();
 
-                rlViewport(0, 0, GetScreenWidth(), GetScreenHeight());
+                rlViewport(0, 0, renderWidth, renderHeight);
 
                 DrawText("Our Changes", (GetScreenWidth() / 4) - (MeasureText("Our Changes", 30) / 2),
                          GetScreenHeight() - 50, 30, BLACK);
