@@ -28,9 +28,12 @@ namespace Morf {
     bool Viewer::run(ComparisonSession& session) {
         ScopedPhase startup("Viewer startup (window and meshes)");
         SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_WINDOW_HIGHDPI);
-        InitWindow(0, 0, "morf - Raylib Viewer");
+        // macOS can shrink a display-sized window before Raylib installs its resize callback.
+        // Maximize after initialization so drawing and mouse input use the same content area.
+        InitWindow(960, 540, "morf - Raylib Viewer");
         if (!IsWindowReady()) throw std::runtime_error("Failed to initialize viewer window.");
         SetWindowMinSize(GetMonitorWidth(0) * 0.50f, GetMonitorHeight(0) * 0.50f);
+        MaximizeWindow();
         rlDisableBackfaceCulling();
         SetTargetFPS(60);
 
