@@ -11,6 +11,7 @@ add_executable(morf_core_tests
     io_tests.cpp
     merge_tests.cpp
     mesh_tests.cpp
+    mtl_tests.cpp
     obj_tests.cpp
 )
 target_link_libraries(morf_core_tests PRIVATE morfCore Catch2::Catch2WithMain)
