@@ -1,10 +1,13 @@
 // morf - gui/src/viewer/mesh_renderer.cpp
+#include "morf/formats/obj/material_preview.hpp"
 #include "morf/merge/comparison_session.hpp"
 #include "morf/viewer/mesh_renderer.hpp"
 #include "raymath.h"
+#include "rlgl.h"
 #include "tesselator.h"
 
 #include <climits>
+#include <cmath>
 #include <cstring>
 #include <memory>
 #include <stdexcept>
@@ -14,20 +17,24 @@ namespace Morf {
     const char* lightingVs = R"(#version 330
     in vec3 vertexPosition;
     in vec3 vertexNormal;
+    in vec4 vertexColor;
     uniform mat4 mvp;
     uniform mat4 matModel;
-    out vec3 fragPosition;
+    uniform float depthBias;
+    out vec4 fragColor;
     out vec3 fragNormal;
     void main() {
-        fragPosition = vec3(matModel * vec4(vertexPosition, 1.0));
+        fragColor = vertexColor;
         fragNormal = normalize(vec3(matModel * vec4(vertexNormal, 0.0)));
         gl_Position = mvp * vec4(vertexPosition, 1.0);
+        gl_Position.z += depthBias * gl_Position.w;
     }
     )";
     const char* lightingFs = R"(#version 330
-    in vec3 fragPosition;
+    in vec4 fragColor;
     in vec3 fragNormal;
     uniform vec4 colDiffuse;
+    uniform vec4 changeTint;
     uniform vec4 ambient;
     uniform vec3 lightPos;
     uniform vec4 lightColor;
@@ -36,35 +43,15 @@ namespace Morf {
         vec3 normal = normalize(fragNormal);
         vec3 lightDir = normalize(lightPos);
         float diff = abs(dot(normal, lightDir));
-        vec4 diffuse = diff * lightColor * colDiffuse;
-        finalColor = ambient * colDiffuse + diffuse;
+        vec4 surface = fragColor * colDiffuse;
+        vec3 tinted = mix(surface.rgb, changeTint.rgb, changeTint.a);
+        finalColor = vec4(tinted * (ambient.rgb + diff * lightColor.rgb), surface.a);
     }
     )";
 
-    void MeshRenderer::createModels(const ComparisonSession& session) {
-        if (loaded_) unloadModels();
-
-        loaded_ = true;
-        try {
-            baseCommonModel_ = buildModel(session.getBaseVertices(), session.getCommonBaseIndices(), LIGHTGRAY);
-            ourCommonModel_ = buildModel(session.getOurVertices(), session.getOurBaseIndices(), LIGHTGRAY);
-            theirCommonModel_ = buildModel(session.getTheirVertices(), session.getTheirBaseIndices(), LIGHTGRAY);
-
-            ourAddsModel_ = buildModel(session.getOurVertices(), session.getOurAddedIndices(), {0, 255, 0, 180});
-            ourRemovesModel_ = buildModel(session.getBaseVertices(), session.getOurRemovedIndices(), {255, 0, 0, 180});
-            theirAddsModel_ = buildModel(session.getTheirVertices(), session.getTheirAddedIndices(), {0, 255, 0, 180});
-            theirRemovesModel_ =
-                buildModel(session.getBaseVertices(), session.getTheirRemovedIndices(), {255, 0, 0, 180});
-
-            initLighting();
-        } catch (...) {
-            unloadModels();
-            throw;
-        }
-    }
-
-    ::Model MeshRenderer::buildModel(const std::vector<std::array<float, 3>>& vertices,
-                                     const std::vector<std::vector<std::size_t>>& indices, Color color) {
+    static ::Model buildModel(const std::vector<std::array<float, 3>>& vertices,
+                              const std::vector<std::vector<std::size_t>>& indices, Color color,
+                              const std::vector<Color>& faceColors) {
         if (indices.empty()) return {0};
         for (const auto& face : indices) {
             if (face.size() < 3 || face.size() > static_cast<std::size_t>(INT_MAX / 3))
@@ -89,24 +76,31 @@ namespace Morf {
         std::vector<float> meshVertices;
         std::vector<float> meshTexcoords;
         std::vector<float> meshNormals;
+        std::vector<unsigned char> meshColors;
         std::vector<unsigned short> meshIndices;
 
-        struct Vector3Hash {
-                std::size_t operator()(const std::array<Vector3, 2>& key) const {
-                    std::size_t h1 = std::hash<float>{}(key[0].x) ^ (std::hash<float>{}(key[1].x) << 1);
-                    std::size_t h2 = std::hash<float>{}(key[0].y) ^ (std::hash<float>{}(key[1].y) << 1);
-                    std::size_t h3 = std::hash<float>{}(key[0].z) ^ (std::hash<float>{}(key[1].z) << 1);
-                    return h1 ^ (h2 << 1) ^ (h3 << 2);
+        struct VertexKey {
+                Vector3 position, normal;
+                unsigned int color;
+        };
+
+        struct VertexHash {
+                std::size_t operator()(const VertexKey& key) const {
+                    std::size_t h1 = std::hash<float>{}(key.position.x) ^ (std::hash<float>{}(key.normal.x) << 1);
+                    std::size_t h2 = std::hash<float>{}(key.position.y) ^ (std::hash<float>{}(key.normal.y) << 1);
+                    std::size_t h3 = std::hash<float>{}(key.position.z) ^ (std::hash<float>{}(key.normal.z) << 1);
+                    return h1 ^ (h2 << 1) ^ (h3 << 2) ^ std::hash<unsigned int>{}(key.color);
                 }
         };
-        struct Vector3Equal {
-                bool operator()(const std::array<Vector3, 2>& a, const std::array<Vector3, 2>& b) const {
-                    return a[0].x == b[0].x && a[0].y == b[0].y && a[0].z == b[0].z && a[1].x == b[1].x &&
-                           a[1].y == b[1].y && a[1].z == b[1].z;
+        struct VertexEqual {
+                bool operator()(const VertexKey& a, const VertexKey& b) const {
+                    return a.position.x == b.position.x && a.position.y == b.position.y &&
+                           a.position.z == b.position.z && a.normal.x == b.normal.x && a.normal.y == b.normal.y &&
+                           a.normal.z == b.normal.z && a.color == b.color;
                 }
         };
 
-        std::unordered_map<std::array<Vector3, 2>, unsigned short, Vector3Hash, Vector3Equal> vertexMap;
+        std::unordered_map<VertexKey, unsigned short, VertexHash, VertexEqual> vertexMap;
 
         auto createMesh = [&]() -> void {
             if (meshIndices.empty()) return;
@@ -128,6 +122,12 @@ namespace Morf {
             memcpy(mesh.indices, meshIndices.data(), meshIndices.size() * sizeof(unsigned short));
             memcpy(mesh.normals, meshNormals.data(), meshNormals.size() * sizeof(float));
 
+            if (!meshColors.empty()) {
+                mesh.colors = static_cast<unsigned char*>(MemAlloc(meshColors.size()));
+                if (!mesh.colors) throw std::runtime_error("Failed to allocate render colors.");
+                memcpy(mesh.colors, meshColors.data(), meshColors.size());
+            }
+
             if (!meshTexcoords.empty()) {
                 mesh.texcoords = (float*)MemAlloc(meshTexcoords.size() * sizeof(float));
                 if (!mesh.texcoords) throw std::runtime_error("Failed to allocate render texture coordinates.");
@@ -139,6 +139,7 @@ namespace Morf {
             meshVertices.clear();
             meshIndices.clear();
             meshNormals.clear();
+            meshColors.clear();
             meshTexcoords.clear();
             vertexMap.clear();
         };
@@ -147,7 +148,12 @@ namespace Morf {
         std::unique_ptr<TESStesselator, decltype(&tessDeleteTess)> tessOwner(tessNewTess(nullptr), tessDeleteTess);
         auto* tess = tessOwner.get();
         if (!tess) throw std::runtime_error("Failed to allocate tessellator.");
-        for (const auto& contour : indices) {
+        for (std::size_t face = 0; face < indices.size(); ++face) {
+            const auto& contour = indices[face];
+            const Color diffuse = faceColors.empty() ? WHITE : faceColors[face];
+            const auto packedColor = (static_cast<unsigned int>(diffuse.r) << 24) |
+                                     (static_cast<unsigned int>(diffuse.g) << 16) |
+                                     (static_cast<unsigned int>(diffuse.b) << 8) | diffuse.a;
             int numVertices = static_cast<int>(contour.size());
 
             contourVertices.clear();
@@ -192,7 +198,7 @@ namespace Morf {
                         Vector3Normalize(Vector3CrossProduct(Vector3Subtract(v1, v), Vector3Subtract(v2, v)));
                 }
 
-                std::array<Vector3, 2> key = {v, computedNormal};
+                VertexKey key{v, computedNormal, packedColor};
                 if (vertexMap.find(key) != vertexMap.end()) {
                     meshIndices.push_back(vertexMap[key]);
                 } else {
@@ -206,6 +212,8 @@ namespace Morf {
                     meshNormals.push_back(computedNormal.x);
                     meshNormals.push_back(computedNormal.y);
                     meshNormals.push_back(computedNormal.z);
+                    if (!faceColors.empty())
+                        meshColors.insert(meshColors.end(), {diffuse.r, diffuse.g, diffuse.b, diffuse.a});
                 }
             }
         }
@@ -242,47 +250,159 @@ namespace Morf {
         return model;
     }
 
-    void MeshRenderer::drawFullView() {
-        if (!loaded_) return;
+    void MeshRenderer::createModels(const ComparisonSession& session) {
+        unloadModels();
+        initLighting();
 
-        DrawModel(baseCommonModel_, {0, 0, 0}, 1.0f, WHITE);
-        DrawModel(ourCommonModel_, {0, 0, 0}, 1.0f, WHITE);
-        DrawModel(theirCommonModel_, {0, 0, 0}, 1.0f, WHITE);
+        const auto buildGroup = [&](const auto& vertices, const ComparisonSession::Faces& faces, ModelSide side,
+                                    Change change, bool common = false, bool overlay = false) {
+            RenderGroup group;
+            std::vector<Color> colors;
+            Color defaultColor = LIGHTGRAY;
+            if (preview_) {
+                const auto channel = [](float value) {
+                    return static_cast<unsigned char>(std::lround(value * 255.0f));
+                };
+                colors.reserve(faces.sources.size());
+                for (std::size_t source : faces.sources) {
+                    const auto rgb = common ? preview_->commonColor(side, source) : preview_->color(side, source);
+                    colors.push_back({channel(rgb.r), channel(rgb.g), channel(rgb.b),
+                                      static_cast<unsigned char>(overlay ? 195 : 255)});
+                }
+                defaultColor = WHITE;
+                if (change != Change::None) {
+                    // Use polygon boundaries so internal tessellation edges stay hidden.
+                    for (const auto& face : faces.indices) {
+                        for (std::size_t i = 0; i < face.size(); ++i) {
+                            const auto& a = vertices[face[i]];
+                            const auto& b = vertices[face[(i + 1) % face.size()]];
+                            const Vector3 start{a[0], a[1], a[2]}, end{b[0], b[1], b[2]};
+                            if (change == Change::Removed) {
+                                for (int dash = 0; dash < 4; ++dash) {
+                                    group.outline.push_back(Vector3Lerp(start, end, dash / 4.0f));
+                                    group.outline.push_back(Vector3Lerp(start, end, (dash + 0.55f) / 4.0f));
+                                }
+                            } else {
+                                group.outline.push_back(start);
+                                group.outline.push_back(end);
+                            }
+                        }
+                    }
+                }
+            } else if (change == Change::Added) {
+                defaultColor = {0, 255, 0, 180};
+            } else if (change == Change::Removed) {
+                defaultColor = {255, 0, 0, 180};
+            }
 
-        BeginBlendMode(BLEND_ALPHA);
-        DrawModel(ourAddsModel_, {0, 0, 0}, 1.0f, WHITE);
-        DrawModel(ourRemovesModel_, {0, 0, 0}, 1.0f, WHITE);
-        DrawModel(theirAddsModel_, {0, 0, 0}, 1.0f, WHITE);
-        DrawModel(theirRemovesModel_, {0, 0, 0}, 1.0f, WHITE);
-        EndBlendMode();
+            group.model = buildModel(vertices, faces.indices, defaultColor, colors);
+            if (preview_ || change == Change::None) {
+                for (int i = 0; i < group.model.materialCount; ++i) group.model.materials[i].shader = lighting_;
+            }
+            return group;
+        };
+
+        const auto& base = session.getBaseVertices();
+        const auto& ours = session.getOurVertices();
+        const auto& theirs = session.getTheirVertices();
+        const auto accepted = preview_ ? Change::Added : Change::None;
+        if (preview_ && !session.isResolved()) {
+            leftBaseCommon_ = buildGroup(base, session.getCommonBaseFaces(), ModelSide::Ours, Change::None, true);
+            rightBaseCommon_ = buildGroup(base, session.getCommonBaseFaces(), ModelSide::Theirs, Change::None, true);
+        } else {
+            const auto side = session.getMode() == "diff" ? ModelSide::Theirs : ModelSide::Base;
+            baseCommon_ = buildGroup(base, session.getCommonBaseFaces(), side, Change::None, true);
+        }
+        ourCommon_ = buildGroup(ours, session.getOurBaseFaces(), ModelSide::Ours, accepted);
+        theirCommon_ = buildGroup(theirs, session.getTheirBaseFaces(), ModelSide::Theirs, accepted);
+        ourAdds_ = buildGroup(ours, session.getOurAddedFaces(), ModelSide::Ours, Change::Added, false, true);
+        ourRemoves_ = buildGroup(base, session.getOurRemovedFaces(), ModelSide::Base, Change::Removed, false, true);
+        theirAdds_ = buildGroup(theirs, session.getTheirAddedFaces(), ModelSide::Theirs, Change::Added, false, true);
+        theirRemoves_ = buildGroup(base, session.getTheirRemovedFaces(), ModelSide::Base, Change::Removed, false, true);
     }
 
-    void MeshRenderer::drawLeftView() {
-        if (!loaded_) return;
-
-        DrawModel(baseCommonModel_, {0, 0, 0}, 1.0f, WHITE);
-        DrawModel(ourCommonModel_, {0, 0, 0}, 1.0f, WHITE);
-
-        BeginBlendMode(BLEND_ALPHA);
-        DrawModel(ourAddsModel_, {0, 0, 0}, 1.0f, WHITE);
-        DrawModel(ourRemovesModel_, {0, 0, 0}, 1.0f, WHITE);
-        EndBlendMode();
+    std::optional<BoundingBox> MeshRenderer::bounds() const {
+        std::optional<BoundingBox> bounds;
+        for (const auto* group : {&baseCommon_, &leftBaseCommon_, &rightBaseCommon_, &ourCommon_, &theirCommon_,
+                                  &ourAdds_, &ourRemoves_, &theirAdds_, &theirRemoves_}) {
+            if (group->model.meshCount == 0) continue;
+            const auto box = GetModelBoundingBox(group->model);
+            if (bounds) {
+                bounds->min = Vector3Min(bounds->min, box.min);
+                bounds->max = Vector3Max(bounds->max, box.max);
+            } else {
+                bounds = box;
+            }
+        }
+        return bounds;
     }
 
-    void MeshRenderer::drawRightView() {
-        if (!loaded_) return;
+    void MeshRenderer::drawGroup(const RenderGroup& group, Change change) const {
+        if (group.model.meshCount == 0) return;
+        if (preview_) {
+            float tint[4]{};
+            if (showTints_ && change == Change::Added) {
+                tint[1] = 1.0f;
+                tint[2] = 0.2f;
+                tint[3] = 0.45f;
+            } else if (showTints_ && change == Change::Removed) {
+                tint[0] = 1.0f;
+                tint[1] = 0.1f;
+                tint[3] = 0.45f;
+            }
+            SetShaderValue(lighting_, tintLocation_, tint, SHADER_UNIFORM_VEC4);
+        }
+        DrawModel(group.model, {0, 0, 0}, 1.0f, WHITE);
+    }
 
-        DrawModel(baseCommonModel_, {0, 0, 0}, 1.0f, WHITE);
-        DrawModel(theirCommonModel_, {0, 0, 0}, 1.0f, WHITE);
+    void MeshRenderer::drawOutlines(const RenderGroup& accepted, const RenderGroup& added,
+                                    const RenderGroup& removed) const {
+        if (!preview_) return;
+        for (const auto* group : {&accepted, &added, &removed}) {
+            const auto& lines = group->outline;
+            for (std::size_t i = 0; i < lines.size(); i += 2) DrawLine3D(lines[i], lines[i + 1], GRAY);
+        }
+    }
+
+    void MeshRenderer::drawFullView() const {
+        drawGroup(baseCommon_);
+        drawGroup(ourCommon_, Change::Added);
+        drawGroup(theirCommon_, Change::Added);
 
         BeginBlendMode(BLEND_ALPHA);
-        DrawModel(theirAddsModel_, {0, 0, 0}, 1.0f, WHITE);
-        DrawModel(theirRemovesModel_, {0, 0, 0}, 1.0f, WHITE);
+        drawGroup(ourAdds_, Change::Added);
+        drawGroup(ourRemoves_, Change::Removed);
+        drawGroup(theirAdds_, Change::Added);
+        drawGroup(theirRemoves_, Change::Removed);
         EndBlendMode();
+        drawOutlines(ourCommon_, ourAdds_, ourRemoves_);
+        drawOutlines(theirCommon_, theirAdds_, theirRemoves_);
+    }
+
+    void MeshRenderer::drawLeftView() const {
+        drawGroup(preview_ ? leftBaseCommon_ : baseCommon_);
+        drawGroup(ourCommon_, Change::Added);
+
+        BeginBlendMode(BLEND_ALPHA);
+        drawGroup(ourAdds_, Change::Added);
+        drawGroup(ourRemoves_, Change::Removed);
+        EndBlendMode();
+        drawOutlines(ourCommon_, ourAdds_, ourRemoves_);
+    }
+
+    void MeshRenderer::drawRightView() const {
+        drawGroup(preview_ ? rightBaseCommon_ : baseCommon_);
+        drawGroup(theirCommon_, Change::Added);
+
+        BeginBlendMode(BLEND_ALPHA);
+        drawGroup(theirAdds_, Change::Added);
+        drawGroup(theirRemoves_, Change::Removed);
+        EndBlendMode();
+        drawOutlines(theirCommon_, theirAdds_, theirRemoves_);
     }
 
     void MeshRenderer::drawHighlight(const ComparisonSession& session) {
-        if (!loaded_ || session.getTotalConflicts() == 0) return;
+        if (session.getTotalConflicts() == 0) return;
 
         int idx = session.getSelectedIndex();
         const std::vector<std::size_t>* face = nullptr;
@@ -323,53 +443,33 @@ namespace Morf {
             DrawLine3D(points[i], points[(i + 1) % points.size()], edgeColor);
     }
 
+    MeshRenderer::~MeshRenderer() {
+        unloadModels();
+        if (lighting_.id) UnloadShader(lighting_);
+    }
+
     void MeshRenderer::unloadModels() {
-        if (!loaded_) return;
-
-        UnloadModel(baseCommonModel_);
-        UnloadModel(ourCommonModel_);
-        UnloadModel(theirCommonModel_);
-
-        UnloadModel(ourAddsModel_);
-        UnloadModel(ourRemovesModel_);
-        UnloadModel(theirAddsModel_);
-        UnloadModel(theirRemovesModel_);
-
-        baseCommonModel_ = {0};
-        ourCommonModel_ = {0};
-        theirCommonModel_ = {0};
-
-        ourAddsModel_ = {0};
-        ourRemovesModel_ = {0};
-        theirAddsModel_ = {0};
-        theirRemovesModel_ = {0};
-
-        loaded_ = false;
+        for (auto* group : {&baseCommon_, &leftBaseCommon_, &rightBaseCommon_, &ourCommon_, &theirCommon_, &ourAdds_,
+                            &ourRemoves_, &theirAdds_, &theirRemoves_}) {
+            if (group->model.meshCount) UnloadModel(group->model);
+            *group = {};
+        }
     }
 
     void MeshRenderer::initLighting() {
-        static Shader lightingShader = []() {
-            Shader shader = LoadShaderFromMemory(lightingVs, lightingFs);
+        if (lighting_.id) return;
+        lighting_ = LoadShaderFromMemory(lightingVs, lightingFs);
 
-            float ambient[4] = {0.5f, 0.5f, 0.5f, 1.0f};
-            float lightDir[3] = {0.5f, 1.0f, 0.8f};
-            float lightCol[4] = {0.9f, 0.9f, 0.9f, 1.0f};
+        const float ambient[4] = {0.5f, 0.5f, 0.5f, 1.0f};
+        const float lightDir[3] = {0.5f, 1.0f, 0.8f};
+        const float lightCol[4] = {0.9f, 0.9f, 0.9f, 1.0f};
 
-            SetShaderValue(shader, GetShaderLocation(shader, "ambient"), ambient, SHADER_UNIFORM_VEC4);
-            SetShaderValue(shader, GetShaderLocation(shader, "lightPos"), lightDir, SHADER_UNIFORM_VEC3);
-            SetShaderValue(shader, GetShaderLocation(shader, "lightColor"), lightCol, SHADER_UNIFORM_VEC4);
-
-            return shader;
-        }();
-
-        auto applyShader = [&](::Model& model) {
-            for (std::size_t i = 0; i < model.materialCount; ++i) {
-                model.materials[i].shader = lightingShader;
-            }
-        };
-
-        applyShader(baseCommonModel_);
-        applyShader(ourCommonModel_);
-        applyShader(theirCommonModel_);
+        SetShaderValue(lighting_, GetShaderLocation(lighting_, "ambient"), ambient, SHADER_UNIFORM_VEC4);
+        SetShaderValue(lighting_, GetShaderLocation(lighting_, "lightPos"), lightDir, SHADER_UNIFORM_VEC3);
+        SetShaderValue(lighting_, GetShaderLocation(lighting_, "lightColor"), lightCol, SHADER_UNIFORM_VEC4);
+        tintLocation_ = GetShaderLocation(lighting_, "changeTint");
+        // Leave a little depth separation for the coplanar polygon outlines.
+        const float depthBias = preview_ ? 0.0000005f : 0.0f;
+        SetShaderValue(lighting_, GetShaderLocation(lighting_, "depthBias"), &depthBias, SHADER_UNIFORM_FLOAT);
     }
 } // namespace Morf

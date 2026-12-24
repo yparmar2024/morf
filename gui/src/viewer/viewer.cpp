@@ -25,7 +25,7 @@ namespace Morf {
                             camera_.target.z + dist * cosf(pitch) * sinf(yaw)};
     }
 
-    bool Viewer::run(ComparisonSession& session) {
+    bool Viewer::run(ComparisonSession& session, const MaterialPreview* preview) {
         ScopedPhase startup("Viewer startup (window and meshes)");
         SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_WINDOW_HIGHDPI);
         // macOS can shrink a display-sized window before Raylib installs its resize callback.
@@ -37,29 +37,52 @@ namespace Morf {
         rlDisableBackfaceCulling();
         SetTargetFPS(60);
 
-        MeshRenderer renderer;
         struct ViewerCleanup {
-                MeshRenderer& renderer;
-                ~ViewerCleanup() {
-                    renderer.unloadModels();
-                    CloseWindow();
-                }
-        } cleanup{renderer};
+                ~ViewerCleanup() { CloseWindow(); }
+        } cleanup;
+        MeshRenderer renderer(preview);
         renderer.createModels(session);
 
-        focusOnFace(session);
+        if (preview) {
+            if (const auto bounds = renderer.bounds()) {
+                camera_.target = Vector3Lerp(bounds->min, bounds->max, 0.5f);
+                const float radius = Vector3Distance(bounds->min, bounds->max) / 2.0f;
+                const float width = GetScreenWidth() / (session.isResolved() ? 1.0f : 2.0f);
+                const float aspect = width / GetScreenHeight();
+                const float halfAngle = atanf(tanf(camera_.fovy * DEG2RAD * 0.5f) * std::min(aspect, 1.0f));
+                const float distance = std::max(0.5f, 1.18f * radius / sinf(halfAngle));
+                const Vector3 direction = Vector3Normalize({0.5f, 0.45f, 1.0f});
+                camera_.position = Vector3Add(camera_.target, Vector3Scale(direction, distance));
+            }
+        } else {
+            focusOnFace(session);
+        }
         startup.stop();
         PhaseTimings::reportStartup();
 
         bool exitRequested = false;
         bool confirmExit = false;
         bool saveRequested = false;
+        bool confirmGeometrySave = false;
+        bool showTints = true;
+        const auto requestSave = [&]() {
+            if (preview) {
+                confirmExit = false;
+                confirmGeometrySave = true;
+            } else {
+                saveRequested = true;
+                exitRequested = true;
+            }
+        };
         while (!exitRequested) {
             if (WindowShouldClose()) {
                 if (session.getMode() == "diff") break;
-                confirmExit = true;
+                if (confirmGeometrySave)
+                    confirmGeometrySave = false;
+                else
+                    confirmExit = true;
             }
-            if (!confirmExit)
+            if (!confirmExit && !confirmGeometrySave)
                 updateCamera();
             else
                 GuiLock();
@@ -85,8 +108,10 @@ namespace Morf {
                 const char* btnText = (session.getMode() == "diff") ? "Exit" : "Save & Exit";
 
                 if (GuiButton({panelX + 10.0f, panelY + 30.0f, btnWidth, btnHeight}, btnText)) {
-                    saveRequested = session.getMode() == "merge";
-                    exitRequested = true;
+                    if (session.getMode() == "merge")
+                        requestSave();
+                    else
+                        exitRequested = true;
                 }
             } else {
                 // OpenGL viewports use framebuffer pixels; GUI and mouse coordinates use window units.
@@ -137,25 +162,42 @@ namespace Morf {
 
             DrawText("Left-drag to move\n\nRight-drag to orbit\n\nScroll to zoom", 10, 10, 20, BLACK);
             DrawFPS(10, 100);
+            if (preview) {
+                GuiCheckBox({10, 126, 18, 18}, "Geometry tints", &showTints);
+                renderer.setShowTints(showTints);
+                DrawText("Solid outline: added   Dashed outline: removed", 10, 153, 14, DARKGRAY);
+            }
 
-            if (confirmExit) {
+            if (confirmExit || confirmGeometrySave) {
                 GuiUnlock();
                 DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), Fade(BLACK, 0.35f));
-                const bool resolved = session.isResolved();
-                const float width = std::min(480.0f, static_cast<float>(GetScreenWidth()));
+                const float width = std::min(520.0f, static_cast<float>(GetScreenWidth()));
                 const Rectangle bounds{(GetScreenWidth() - width) / 2.0f, (GetScreenHeight() - 170.0f) / 2.0f, width,
                                        170.0f};
-                const int choice = GuiMessageBox(bounds, "Leave merge?",
-                                                 resolved ? "Save the merged model before leaving?"
-                                                          : "Unresolved conflicts remain. Discard this merge?",
-                                                 resolved ? "Save;Discard;Keep Editing" : "Discard;Keep Editing");
-                if (resolved && choice == 1) {
-                    saveRequested = true;
-                    exitRequested = true;
-                } else if (choice == (resolved ? 2 : 1)) {
-                    exitRequested = true;
-                } else if (choice >= 0) {
-                    confirmExit = false;
+                if (confirmGeometrySave) {
+                    const int choice = GuiMessageBox(bounds, "Overwrite OBJ?",
+                                                     "Saving geometry will discard authored material\n"
+                                                     "library references and face assignments.",
+                                                     "Overwrite;Keep Editing");
+                    if (choice == 1) {
+                        saveRequested = true;
+                        exitRequested = true;
+                    } else if (choice >= 0) {
+                        confirmGeometrySave = false;
+                    }
+                } else {
+                    const bool resolved = session.isResolved();
+                    const int choice = GuiMessageBox(bounds, "Leave merge?",
+                                                     resolved ? "Save the merged model before leaving?"
+                                                              : "Unresolved conflicts remain. Discard this merge?",
+                                                     resolved ? "Save;Discard;Keep Editing" : "Discard;Keep Editing");
+                    if (resolved && choice == 1) {
+                        requestSave();
+                    } else if (choice == (resolved ? 2 : 1)) {
+                        exitRequested = true;
+                    } else if (choice >= 0) {
+                        confirmExit = false;
+                    }
                 }
             }
             EndDrawing();

@@ -2,6 +2,7 @@
 #include "command/load_models.hpp"
 #include "command/merge.hpp"
 #include "morf/compare/mesh_diff.hpp"
+#include "morf/formats/obj/material_preview.hpp"
 #include "morf/formats/obj/obj_io.hpp"
 #include "morf/geometry/mesh.hpp"
 #include "morf/merge/comparison_session.hpp"
@@ -11,6 +12,7 @@
 #include <array>
 #include <cstddef>
 #include <filesystem>
+#include <optional>
 #include <stdexcept>
 #include <vector>
 
@@ -22,7 +24,8 @@ namespace Morf {
     }
 
     int Merge::run(const std::string& baseFilePath, const std::string& ourFilePath, const std::string& theirFilePath,
-                   const std::string& outputFilePath, bool benchmark) {
+                   const std::string& outputFilePath, bool benchmark, const std::string& mtlPath) {
+        const auto library = loadPreviewLibrary(mtlPath);
         if (!std::filesystem::exists(baseFilePath)) {
             throw std::runtime_error("Base file '" + baseFilePath + "' does not exist.");
         }
@@ -35,10 +38,19 @@ namespace Morf {
 
         // TODO: Parse extension and then the compute model based on that, create a Format Factory
         // For now, assume .obj file format
-        const auto [baseModel, ourModel, theirModel] = loadObjModels(
-            std::array{baseFilePath, ourFilePath, theirFilePath}, {"Base model", "Our model", "Their model"});
-        Delta ourDelta = MeshDiff::computeDelta(baseModel, ourModel);
-        Delta theirDelta = MeshDiff::computeDelta(baseModel, theirModel);
+        MaterialPreview::FaceNames names;
+        const std::array<std::vector<std::string>*, 3> faceNames = {
+            library ? &names[0] : nullptr, library ? &names[1] : nullptr, library ? &names[2] : nullptr};
+        const auto [baseModel, ourModel, theirModel] =
+            loadObjModels(std::array{baseFilePath, ourFilePath, theirFilePath},
+                          {"Base model", "Our model", "Their model"}, faceNames);
+        DeltaSources ourSources, theirSources;
+        const std::array<const DeltaSources*, 2> tracked = {library ? &ourSources : nullptr,
+                                                            library ? &theirSources : nullptr};
+        Delta ourDelta = MeshDiff::computeDelta(baseModel, ourModel, library ? &ourSources : nullptr);
+        Delta theirDelta = MeshDiff::computeDelta(baseModel, theirModel, library ? &theirSources : nullptr);
+        std::optional<MaterialPreview> preview;
+        if (library) preview.emplace(*library, names, tracked, std::cerr);
 
         Viewer viewer;
         const std::array<const std::vector<std::array<float, 3>>*, 3> verticePtrs = {
@@ -47,9 +59,10 @@ namespace Morf {
             &ourDelta.common,   &ourDelta.added,   &ourDelta.removed,
             &theirDelta.common, &theirDelta.added, &theirDelta.removed};
 
-        ComparisonSession session(verticePtrs, indicePtrs, "merge");
+        ComparisonSession session(verticePtrs, indicePtrs, "merge", tracked);
         if (benchmark) return 0;
-        if (!viewer.run(session)) throw std::runtime_error("Merge canceled; no output was saved.");
+        if (!viewer.run(session, preview ? &*preview : nullptr))
+            throw std::runtime_error("Merge canceled; no output was saved.");
 
         if (session.isResolved()) {
             auto [mergedVertices, mergedFaces] = session.getMergedGeometry();
@@ -58,7 +71,10 @@ namespace Morf {
             for (const auto& v : mergedVertices) model.addVertex(v);
             for (const auto& f : mergedFaces) model.addFace(f);
 
-            ObjIO::write(outputFilePath.empty() ? ourFilePath : outputFilePath, model);
+            const auto& outputPath = outputFilePath.empty() ? ourFilePath : outputFilePath;
+            if (library && std::filesystem::equivalent(mtlPath, outputPath))
+                throw std::runtime_error("The merge output and preview library refer to the same file.");
+            ObjIO::write(outputPath, model);
         } else {
             throw std::runtime_error("Merge aborted with " + std::to_string(session.getTotalConflicts()) +
                                      " conflicts left unresolved.");

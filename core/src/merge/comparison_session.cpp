@@ -4,7 +4,6 @@
 #include "morf/performance/timing.hpp"
 
 #include <algorithm>
-#include <iterator>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -16,9 +15,24 @@ namespace Morf {
             return *vertices;
         }
     } // namespace
+    void ComparisonSession::FaceList::append(const FaceList& from, std::size_t index) {
+        indices.push_back(from.indices[index]);
+        if (!from.sources.empty()) sources.push_back(from.sources[index]);
+    }
+
+    void ComparisonSession::FaceList::erase(std::size_t index) {
+        indices.erase(indices.begin() + index);
+        if (!sources.empty()) sources.erase(sources.begin() + index);
+    }
+
+    void ComparisonSession::FaceList::clear() {
+        indices.clear();
+        sources.clear();
+    }
+
     ComparisonSession::ComparisonSession(const std::array<const std::vector<std::array<float, 3>>*, 3>& verticePtrs,
                                          const std::array<const std::vector<std::vector<std::size_t>>*, 6>& indicePtrs,
-                                         const std::string& mode)
+                                         const std::string& mode, const std::array<const DeltaSources*, 2>& sources)
         : baseVertices_(requireVertices(verticePtrs[0])), leftVertices_(requireVertices(verticePtrs[1])),
           rightVertices_(requireVertices(verticePtrs[2])), mode_(mode) {
         ScopedPhase phase("Prepare session");
@@ -35,16 +49,25 @@ namespace Morf {
                     if (index >= vertices.size()) throw std::out_of_range("Session face index out of range.");
             }
         }
-        if (mode_ == "diff") {
-            inactiveBaseIndices_ = *(indicePtrs[3]);
-            inactiveLeftIndices_ = {};
-            inactiveRightIndices_ = {};
+        if (mode_ == "merge" && static_cast<bool>(sources[0]) != static_cast<bool>(sources[1]))
+            throw std::invalid_argument("Both merge sides must track source faces together.");
+        const auto loadFaces = [&](std::size_t input, const std::vector<std::size_t> DeltaSources::* member) {
+            FaceList faces;
+            const auto* side = sources[input / 3];
+            faces.indices = *indicePtrs[input];
+            if (side) {
+                faces.sources = side->*member;
+                if (faces.size() != faces.sources.size())
+                    throw std::invalid_argument("Geometry and source face counts differ.");
+            }
+            return faces;
+        };
 
-            activeLeftAdds_ = {};
-            activeLeftRemoves_ = {};
-            activeRightAdds_ = *(indicePtrs[4]);
-            activeRightRemoves_ = *(indicePtrs[5]);
-        } else if (mode_ == "merge") {
+        activeRightAdds_ = loadFaces(4, &DeltaSources::added);
+        activeRightRemoves_ = loadFaces(5, &DeltaSources::removed);
+        if (mode_ == "diff") {
+            inactiveBaseIndices_ = loadFaces(3, &DeltaSources::commonBase);
+        } else {
             auto isLess = [&](const std::vector<std::size_t>& a, const std::vector<std::size_t>& b) -> bool {
                 if (a.size() != b.size()) return a.size() < b.size();
 
@@ -55,15 +78,27 @@ namespace Morf {
                 return false;
             };
 
-            std::set_intersection((*indicePtrs[0]).begin(), (*indicePtrs[0]).end(), (*indicePtrs[3]).begin(),
-                                  (*indicePtrs[3]).end(), std::back_inserter(inactiveBaseIndices_), isLess);
-            inactiveLeftIndices_ = {};
-            inactiveRightIndices_ = {};
+            const auto& leftCommon = *indicePtrs[0];
+            const auto& rightCommon = *indicePtrs[3];
+            if (sources[0] && (sources[0]->commonBase.size() != leftCommon.size() ||
+                               sources[1]->commonBase.size() != rightCommon.size()))
+                throw std::invalid_argument("Geometry and common source face counts differ.");
+            std::size_t left = 0, right = 0;
+            while (left < leftCommon.size() && right < rightCommon.size()) {
+                if (isLess(leftCommon[left], rightCommon[right])) {
+                    ++left;
+                } else if (isLess(rightCommon[right], leftCommon[left])) {
+                    ++right;
+                } else {
+                    inactiveBaseIndices_.indices.push_back(leftCommon[left]);
+                    if (sources[0]) inactiveBaseIndices_.sources.push_back(sources[0]->commonBase[left]);
+                    ++left;
+                    ++right;
+                }
+            }
 
-            activeLeftAdds_ = *(indicePtrs[1]);
-            activeLeftRemoves_ = *(indicePtrs[2]);
-            activeRightAdds_ = *(indicePtrs[4]);
-            activeRightRemoves_ = *(indicePtrs[5]);
+            activeLeftAdds_ = loadFaces(1, &DeltaSources::added);
+            activeLeftRemoves_ = loadFaces(2, &DeltaSources::removed);
 
             autoMerge();
         }
@@ -84,8 +119,8 @@ namespace Morf {
             return false;
         };
 
-        std::vector<std::vector<std::size_t>> remainingLeftAdds;
-        std::vector<std::vector<std::size_t>> remainingRightAdds;
+        FaceList remainingLeftAdds;
+        FaceList remainingRightAdds;
 
         std::size_t i = 0, j = 0;
         while (i < activeLeftAdds_.size() && j < activeRightAdds_.size()) {
@@ -93,22 +128,22 @@ namespace Morf {
             const auto& rightFace = activeRightAdds_[j];
 
             if (isLess(leftFace, leftVertices_, rightFace, rightVertices_)) {
-                remainingLeftAdds.push_back(leftFace);
+                remainingLeftAdds.append(activeLeftAdds_, i);
                 i++;
             } else if (isLess(rightFace, rightVertices_, leftFace, leftVertices_)) {
-                remainingRightAdds.push_back(rightFace);
+                remainingRightAdds.append(activeRightAdds_, j);
                 j++;
             } else {
-                inactiveLeftIndices_.push_back(leftFace);
+                inactiveLeftIndices_.append(activeLeftAdds_, i);
                 i++;
                 j++;
             }
         }
-        while (i < activeLeftAdds_.size()) remainingLeftAdds.push_back(activeLeftAdds_[i++]);
-        while (j < activeRightAdds_.size()) remainingRightAdds.push_back(activeRightAdds_[j++]);
+        while (i < activeLeftAdds_.size()) remainingLeftAdds.append(activeLeftAdds_, i++);
+        while (j < activeRightAdds_.size()) remainingRightAdds.append(activeRightAdds_, j++);
 
-        std::vector<std::vector<std::size_t>> remainingLeftRemoves;
-        std::vector<std::vector<std::size_t>> remainingRightRemoves;
+        FaceList remainingLeftRemoves;
+        FaceList remainingRightRemoves;
 
         i = 0, j = 0;
         while (i < activeLeftRemoves_.size() && j < activeRightRemoves_.size()) {
@@ -116,18 +151,18 @@ namespace Morf {
             const auto& rightFace = activeRightRemoves_[j];
 
             if (isLess(leftFace, baseVertices_, rightFace, baseVertices_)) {
-                remainingLeftRemoves.push_back(leftFace);
+                remainingLeftRemoves.append(activeLeftRemoves_, i);
                 i++;
             } else if (isLess(rightFace, baseVertices_, leftFace, baseVertices_)) {
-                remainingRightRemoves.push_back(rightFace);
+                remainingRightRemoves.append(activeRightRemoves_, j);
                 j++;
             } else {
                 i++;
                 j++;
             }
         }
-        while (i < activeLeftRemoves_.size()) remainingLeftRemoves.push_back(activeLeftRemoves_[i++]);
-        while (j < activeRightRemoves_.size()) remainingRightRemoves.push_back(activeRightRemoves_[j++]);
+        while (i < activeLeftRemoves_.size()) remainingLeftRemoves.append(activeLeftRemoves_, i++);
+        while (j < activeRightRemoves_.size()) remainingRightRemoves.append(activeRightRemoves_, j++);
 
         // Merge conflicts only occur between the following:
         // - left adds to right adds
@@ -174,21 +209,21 @@ namespace Morf {
 
         for (std::size_t i = 0; i < remainingLeftAdds.size(); ++i) {
             if (leftAddCollides[i])
-                activeLeftAdds_.push_back(remainingLeftAdds[i]);
+                activeLeftAdds_.append(remainingLeftAdds, i);
             else
-                inactiveLeftIndices_.push_back(remainingLeftAdds[i]);
+                inactiveLeftIndices_.append(remainingLeftAdds, i);
         }
         for (std::size_t i = 0; i < remainingRightAdds.size(); ++i) {
             if (rightAddCollides[i])
-                activeRightAdds_.push_back(remainingRightAdds[i]);
+                activeRightAdds_.append(remainingRightAdds, i);
             else
-                inactiveRightIndices_.push_back(remainingRightAdds[i]);
+                inactiveRightIndices_.append(remainingRightAdds, i);
         }
         for (std::size_t i = 0; i < remainingLeftRemoves.size(); ++i) {
-            if (leftRemoveCollides[i]) activeLeftRemoves_.push_back(remainingLeftRemoves[i]);
+            if (leftRemoveCollides[i]) activeLeftRemoves_.append(remainingLeftRemoves, i);
         }
         for (std::size_t i = 0; i < remainingRightRemoves.size(); ++i) {
-            if (rightRemoveCollides[i]) activeRightRemoves_.push_back(remainingRightRemoves[i]);
+            if (rightRemoveCollides[i]) activeRightRemoves_.append(remainingRightRemoves, i);
         }
 
         const int total = getTotalConflicts();
@@ -215,16 +250,16 @@ namespace Morf {
         int idx = selected_;
 
         if (idx < activeLeftAdds_.size()) {
-            inactiveLeftIndices_.push_back(activeLeftAdds_[idx]);
-            activeLeftAdds_.erase(activeLeftAdds_.begin() + idx);
+            inactiveLeftIndices_.append(activeLeftAdds_, idx);
+            activeLeftAdds_.erase(idx);
         } else if ((idx -= activeLeftAdds_.size()) < activeLeftRemoves_.size()) {
-            activeLeftRemoves_.erase(activeLeftRemoves_.begin() + idx);
+            activeLeftRemoves_.erase(idx);
         } else if ((idx -= activeLeftRemoves_.size()) < activeRightAdds_.size()) {
-            activeRightAdds_.erase(activeRightAdds_.begin() + idx);
+            activeRightAdds_.erase(idx);
         } else {
             idx -= activeRightAdds_.size();
-            inactiveBaseIndices_.push_back(activeRightRemoves_[idx]);
-            activeRightRemoves_.erase(activeRightRemoves_.begin() + idx);
+            inactiveBaseIndices_.append(activeRightRemoves_, idx);
+            activeRightRemoves_.erase(idx);
         }
         if (getTotalConflicts() > 0 && selected_ >= getTotalConflicts()) selected_ = getTotalConflicts() - 1;
     }
@@ -234,16 +269,16 @@ namespace Morf {
         int idx = selected_;
 
         if (idx < activeLeftAdds_.size()) {
-            activeLeftAdds_.erase(activeLeftAdds_.begin() + idx);
+            activeLeftAdds_.erase(idx);
         } else if ((idx -= activeLeftAdds_.size()) < activeLeftRemoves_.size()) {
-            inactiveBaseIndices_.push_back(activeLeftRemoves_[idx]);
-            activeLeftRemoves_.erase(activeLeftRemoves_.begin() + idx);
+            inactiveBaseIndices_.append(activeLeftRemoves_, idx);
+            activeLeftRemoves_.erase(idx);
         } else if ((idx -= activeLeftRemoves_.size()) < activeRightAdds_.size()) {
-            inactiveRightIndices_.push_back(activeRightAdds_[idx]);
-            activeRightAdds_.erase(activeRightAdds_.begin() + idx);
+            inactiveRightIndices_.append(activeRightAdds_, idx);
+            activeRightAdds_.erase(idx);
         } else {
             idx -= activeRightAdds_.size();
-            activeRightRemoves_.erase(activeRightRemoves_.begin() + idx);
+            activeRightRemoves_.erase(idx);
         }
         if (getTotalConflicts() > 0 && selected_ >= getTotalConflicts()) selected_ = getTotalConflicts() - 1;
     }
@@ -273,9 +308,9 @@ namespace Morf {
             }
         };
 
-        for (const auto& f : inactiveBaseIndices_) addFace(f, baseVertices_);
-        for (const auto& f : inactiveLeftIndices_) addFace(f, leftVertices_);
-        for (const auto& f : inactiveRightIndices_) addFace(f, rightVertices_);
+        for (const auto& f : inactiveBaseIndices_.indices) addFace(f, baseVertices_);
+        for (const auto& f : inactiveLeftIndices_.indices) addFace(f, leftVertices_);
+        for (const auto& f : inactiveRightIndices_.indices) addFace(f, rightVertices_);
 
         return {mergedVertices, mergedIndices};
     }

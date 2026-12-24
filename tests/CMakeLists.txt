@@ -9,6 +9,7 @@ target_compile_features(Catch2 PUBLIC cxx_std_17)
 
 add_executable(morf_core_tests
     io_tests.cpp
+    material_preview_tests.cpp
     merge_tests.cpp
     mesh_tests.cpp
     mtl_tests.cpp
@@ -22,7 +23,7 @@ set_tests_properties(core PROPERTIES TIMEOUT 30)
 
 # GIT_CONFIG_GLOBAL keeps the CLI scenarios independent of the user's configuration.
 find_package(Git 2.32 REQUIRED)
-foreach(scenario IN ITEMS help arguments input_errors headless literal_paths init init_existing init_comment init_partial init_failure git_drivers lfs)
+foreach(scenario IN ITEMS help arguments input_errors headless material_preview literal_paths init init_existing init_comment init_partial init_failure git_drivers lfs)
     add_test(NAME "cli.${scenario}"
         COMMAND "${CMAKE_COMMAND}"
             "-DMORF_EXE=$<TARGET_FILE:morf>"

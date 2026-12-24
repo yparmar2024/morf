@@ -12,7 +12,9 @@ namespace Morf {
     class ObjIO {
         public:
             static ObjModel parse(const std::string& filePath);
-            static ObjModel parse(const std::string& filePath, std::ostream& diagnostics);
+            // When requested, collect one material name per accepted face in conversion order.
+            static ObjModel parse(const std::string& filePath, std::ostream& diagnostics,
+                                  std::vector<std::string>* faceMaterials = nullptr);
             static PolygonMesh convert(const ObjModel& model);
             static void write(const std::string& filePath, const PolygonMesh& model);
     };

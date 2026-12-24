@@ -22,6 +22,6 @@ namespace Morf {
         public:
             Viewer();
             // True only when the user explicitly chooses to save a resolved merge.
-            bool run(ComparisonSession& session);
+            bool run(ComparisonSession& session, const MaterialPreview* preview = nullptr);
     };
 } // namespace Morf

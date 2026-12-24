@@ -8,6 +8,7 @@
 namespace Morf {
     class MeshDiff {
         public:
-            static Delta computeDelta(const PolygonMesh& base, const PolygonMesh& target);
+            static Delta computeDelta(const PolygonMesh& base, const PolygonMesh& target,
+                                      DeltaSources* sources = nullptr);
     };
 } // namespace Morf

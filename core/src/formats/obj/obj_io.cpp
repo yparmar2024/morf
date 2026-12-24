@@ -59,9 +59,12 @@ namespace Morf {
 
     ObjModel ObjIO::parse(const std::string& filePath) { return parse(filePath, std::cerr); }
 
-    ObjModel ObjIO::parse(const std::string& filePath, std::ostream& diagnostics) {
+    ObjModel ObjIO::parse(const std::string& filePath, std::ostream& diagnostics,
+                          std::vector<std::string>* faceMaterials) {
         ScopedPhase phase("Parse OBJ (includes mapped reads)");
         ObjModel model;
+        std::string activeMaterial;
+        if (faceMaterials) faceMaterials->clear();
         MappedFile file(filePath);
         std::string_view line;
         std::size_t lineNumber = 0;
@@ -181,8 +184,16 @@ namespace Morf {
                         invalidArgs["degenerate (zero-area/collinear) faces"]++;
                     } else {
                         model.addFace(face);
+                        if (faceMaterials) faceMaterials->push_back(activeMaterial);
                     }
                 }
+            } else if (faceMaterials && keyword == "usemtl") {
+                activeMaterial.clear();
+                std::getline(ss >> std::ws, activeMaterial);
+                activeMaterial.erase(activeMaterial.find_last_not_of(" \t\r\n\f\v") + 1);
+            } else if (faceMaterials && keyword == "mtllib") {
+                // The explicit preview library supersedes authored references.
+                continue;
             } else if (keyword == "o") {
                 model.addObject({std::string(takeToken(line, whitespace)), {}});
             } else {
