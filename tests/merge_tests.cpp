@@ -266,7 +266,8 @@ namespace {
     std::string savedMerge(const TrackedMergeCase& merge) {
         Workspace work;
         const auto output = work.path("merged.obj");
-        const auto mesh = ObjIO::merge(merge.session, merge.base, merge.ours, merge.theirs);
+        const auto mesh = ObjIO::merge(merge.session, merge.base, merge.ours, merge.theirs,
+                                       {&merge.leftSources, &merge.rightSources});
         ObjIO::write(output.string(), mesh);
         const auto restored = ObjIO::convert(ObjIO::parse(output.string()));
         REQUIRE(restored.getAnnotations() == mesh.getAnnotations());
@@ -336,4 +337,49 @@ TEST_CASE("Tracked merge rejects out-of-range or incomplete source vectors", "[o
     bad.commonBase = {99};
     ComparisonSession session(vertices, faces, "merge", {&bad, &valid});
     REQUIRE_THROWS(ObjIO::merge(session, base, ours, theirs));
+}
+
+TEST_CASE("Tracked merge keeps exact second base occurrence when first is removed", "[obj][merge]") {
+    const bool oursReplaces = GENERATE(true, false);
+    const std::string baseText = points + "g first\nf 1 2 3\ng second\nf 1 2 3\n";
+    const std::string replacerText = "v 0 0 0\nv 1 0 0\nv 0 2 0\ng replacer\nf 1 2 3\n";
+    const std::string retainedText =
+        points + "v 0 3 0\ng first\nf 1 2 3\ng second_renamed\nf 1 2 3\ng extra\nf 1 2 4\n";
+    TrackedMergeCase merge(parseMesh(baseText), parseMesh(oursReplaces ? replacerText : retainedText),
+                           parseMesh(oursReplaces ? retainedText : replacerText));
+    REQUIRE(merge.session.getTotalConflicts() == 4);
+    if (oursReplaces) {
+        merge.session.acceptTheirs(); // reject ours replacement
+        merge.session.acceptOurs();   // remove A (base 0)
+        merge.session.acceptTheirs(); // keep B (base 1)
+        merge.session.acceptOurs();   // reject theirs extra addition
+    } else {
+        merge.session.acceptTheirs(); // reject ours extra addition
+        merge.session.acceptOurs();   // reject theirs replacement
+        merge.session.acceptTheirs(); // remove A (base 0)
+        merge.session.acceptOurs();   // keep B (base 1)
+    }
+    REQUIRE(merge.session.isResolved());
+    REQUIRE(merge.session.getCommonBaseFaces().sources == std::vector<std::size_t>{1});
+    REQUIRE(savedMerge(merge) == points + "g second_renamed\nf 1 2 3\n");
+}
+
+TEST_CASE("OBJ merge validates optional source correspondence pointers", "[obj][merge]") {
+    const auto base = parseMesh(points + "o base\nf 1 2 3\n");
+    const auto ours = parseMesh(points + "o ours\nf 1 2 3\n");
+    const auto theirs = parseMesh(points + "o theirs\nf 1 2 3\n");
+    const std::vector<std::vector<std::size_t>> face{{0, 1, 2}};
+    const std::vector<std::vector<std::size_t>> empty;
+    const std::array<const std::vector<std::array<float, 3>>*, 3> vertices{&base.getVertices(), &ours.getVertices(),
+                                                                           &theirs.getVertices()};
+    const std::array<const std::vector<std::vector<std::size_t>>*, 6> faces{&face, &empty, &empty,
+                                                                            &face, &empty, &empty};
+    DeltaSources leftSources, rightSources;
+    leftSources.commonBase = {0};
+    leftSources.commonTarget = {0};
+    rightSources.commonBase = {0};
+    rightSources.commonTarget = {0};
+    ComparisonSession untracked(vertices, faces, "merge");
+    REQUIRE_THROWS(ObjIO::merge(untracked, base, ours, theirs, {&leftSources, nullptr}));
+    REQUIRE_THROWS(ObjIO::merge(untracked, base, ours, theirs, {&leftSources, &rightSources}));
 }

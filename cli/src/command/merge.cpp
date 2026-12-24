@@ -82,7 +82,7 @@ namespace Morf {
             throw std::runtime_error("Merge canceled; no output was saved.");
 
         if (session.isResolved()) {
-            const auto model = ObjIO::merge(session, baseModel, ourModel, theirModel);
+            const auto model = ObjIO::merge(session, baseModel, ourModel, theirModel, tracked);
             checkPreviewOutput(mtlPath, outputPath);
             ObjIO::write(outputPath, model);
         } else {

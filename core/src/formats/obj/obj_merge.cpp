@@ -41,12 +41,16 @@ namespace Morf {
         // available, anchor each accepted face directly to its source slot before
         // pairing cross-side matches. Otherwise fall back to cyclic coordinate matching.
         std::vector<Match> matchFaces(const ComparisonSession& session, const PolygonMesh& base,
-                                      const PolygonMesh& ours, const PolygonMesh& theirs) {
+                                      const PolygonMesh& ours, const PolygonMesh& theirs,
+                                      const std::array<const DeltaSources*, 2>& sources) {
             const auto& common = session.getCommonBaseFaces();
             const auto& ourAdds = session.getOurBaseFaces();
             const auto& theirAdds = session.getTheirBaseFaces();
             const bool tracked = !common.sources.empty() || !ourAdds.sources.empty() || !theirAdds.sources.empty();
             const std::size_t totalCount = common.indices.size() + ourAdds.indices.size() + theirAdds.indices.size();
+            const bool exactCommon = sources[0] != nullptr;
+            if (exactCommon && !tracked && totalCount > 0)
+                throw std::invalid_argument("Source correspondences require tracked session faces.");
 
             Corners key;
             auto identify = [&](const PolygonMesh& mesh, const FaceIndices& face) -> const Corners& {
@@ -131,8 +135,59 @@ namespace Morf {
                         }
                     }
                 };
-                attachUnclaimed(ours, usedOurs, &Match::ours, commonByKey, nullptr);
-                attachUnclaimed(theirs, usedTheirs, &Match::theirs, commonByKey, &oursByKey);
+                if (exactCommon) {
+                    auto buildCommonMap = [&](const DeltaSources& side, const PolygonMesh& target,
+                                              std::vector<bool>& reserved) {
+                        if (side.commonBase.size() != side.commonTarget.size())
+                            throw std::invalid_argument("Common source correspondence counts differ.");
+                        std::unordered_map<std::size_t, std::size_t> map;
+                        map.reserve(side.commonBase.size());
+                        for (std::size_t k = 0; k < side.commonBase.size(); ++k) {
+                            const std::size_t from = side.commonBase[k];
+                            const std::size_t to = side.commonTarget[k];
+                            if (from >= base.getFaces().size() || to >= target.getFaces().size())
+                                throw std::out_of_range("Common OBJ face source index out of range.");
+                            if (reserved[to] || !map.emplace(from, to).second)
+                                throw std::logic_error("Duplicate common source correspondence for an OBJ face.");
+                            reserved[to] = true;
+                        }
+                        return map;
+                    };
+                    std::vector<bool> reservedOurs(ours.getFaces().size(), false);
+                    std::vector<bool> reservedTheirs(theirs.getFaces().size(), false);
+                    const auto oursCommon = buildCommonMap(*sources[0], ours, reservedOurs);
+                    const auto theirsCommon = buildCommonMap(*sources[1], theirs, reservedTheirs);
+
+                    auto applyCommon = [&](std::size_t Match::* field,
+                                           const std::unordered_map<std::size_t, std::size_t>& map,
+                                           std::vector<bool>& used) {
+                        for (auto& match : slots) {
+                            if (match.base == missing) continue;
+                            if (auto it = map.find(match.base); it != map.end()) {
+                                if (used[it->second])
+                                    throw std::logic_error("Duplicate source for an accepted OBJ face.");
+                                match.*field = it->second;
+                                used[it->second] = true;
+                            }
+                        }
+                    };
+                    applyCommon(&Match::ours, oursCommon, usedOurs);
+                    applyCommon(&Match::theirs, theirsCommon, usedTheirs);
+
+                    // Only unmatched additions remain to pair cross-side; common faces
+                    // are already anchored via exact commonBase/commonTarget ordinals.
+                    for (std::size_t i = 0; i < theirs.getFaces().size(); ++i) {
+                        if (usedTheirs[i] || reservedTheirs[i]) continue;
+                        const auto& faceKey = identify(theirs, theirs.getFaces()[i]);
+                        if (auto it = oursByKey.find(faceKey);
+                            it != oursByKey.end() && it->second.used < it->second.slots.size()) {
+                            slots[it->second.slots[it->second.used++]].theirs = i;
+                        }
+                    }
+                } else {
+                    attachUnclaimed(ours, usedOurs, &Match::ours, commonByKey, nullptr);
+                    attachUnclaimed(theirs, usedTheirs, &Match::theirs, commonByKey, &oursByKey);
+                }
 
                 std::vector<Match> result;
                 result.reserve(totalCount);
@@ -410,9 +465,11 @@ namespace Morf {
     } // namespace
 
     PolygonMesh ObjIO::merge(const ComparisonSession& session, const PolygonMesh& base, const PolygonMesh& ours,
-                             const PolygonMesh& theirs) {
+                             const PolygonMesh& theirs, const std::array<const DeltaSources*, 2>& sources) {
         if (session.getMode() != "merge" || !session.isResolved())
             throw std::logic_error("Cannot save an unresolved OBJ merge.");
+        if (static_cast<bool>(sources[0]) != static_cast<bool>(sources[1]))
+            throw std::invalid_argument("Both merge sides must provide source correspondences together.");
         // A trivial three-way merge can retain the exact declaration sequence,
         // including empty objects and sections without any accepted faces.
         auto identical = [](const PolygonMesh& a, const PolygonMesh& b) {
@@ -424,7 +481,7 @@ namespace Morf {
             return theirs;
 
         const Layout original(base), left(ours), right(theirs);
-        auto matches = matchFaces(session, base, ours, theirs);
+        auto matches = matchFaces(session, base, ours, theirs, sources);
 
         const bool hasIncoming = !matches.empty() && matches.back().ours == missing;
         insertIncoming(matches, theirs.getFaces().size());
