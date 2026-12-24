@@ -38,6 +38,16 @@ morf --help                       Show command help
 
 `--benchmark` and `--timings` also work with `merge`. Benchmark mode does not save output. When an interactive merge is saved, **`OURS.obj` is overwritten**.
 
+### OBJ structure during a merge
+
+Morf compares geometry independently of comments, object names and groups. Saving keeps the order of surviving local faces and places incoming faces before their next shared face when possible. Vertex indices can change.
+
+- For an object or group edit on one side, Morf uses the edited value.
+- If both sides rename the same object differently, our name stays active and the other name appears in a comment. Competing group assignments are combined.
+- Morf keeps comments from both sides when both edit them. Placement is approximate, and inline comments become separate lines. Review any comments that describe geometry counts after editing.
+
+Empty declarations may disappear when Morf rebuilds the mesh. UVs, normals, smoothing and materials are still omitted from saved merges.
+
 ### Git LFS
 
 From the root of a Git repository (with Git LFS installed):

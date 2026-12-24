@@ -1,0 +1,354 @@
+// Restore source order and OBJ declarations only after geometry conflicts have been resolved.
+#include "morf/formats/obj/obj_io.hpp"
+#include "morf/merge/comparison_session.hpp"
+
+#include <algorithm>
+#include <array>
+#include <functional>
+#include <iterator>
+#include <map>
+#include <sstream>
+#include <stdexcept>
+#include <string_view>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+namespace Morf {
+    namespace {
+        using Kind = MeshAnnotation::Kind;
+        using Point = std::array<float, 3>;
+        using Corners = std::vector<Point>;
+        using FaceIndices = std::vector<std::size_t>;
+        constexpr std::size_t missing = std::string_view::npos;
+
+        struct CornerHash {
+                std::size_t operator()(const Corners& corners) const {
+                    std::size_t seed = corners.size();
+                    for (const auto& point : corners)
+                        for (float coord : point)
+                            seed ^= std::hash<float>{}(coord) + 0x9e3779b9 + (seed << 6) + (seed >> 2);
+                    return seed;
+                }
+        };
+
+        struct Match {
+                std::size_t base = missing, ours = missing, theirs = missing;
+        };
+
+        // The session contains rotated, sorted polygons. Rejoin by the same cyclic
+        // coordinate order as MeshDiff, retaining one slot per accepted occurrence.
+        std::vector<Match> matchFaces(const ComparisonSession& session, const PolygonMesh& base,
+                                      const PolygonMesh& ours, const PolygonMesh& theirs) {
+            struct Range {
+                    std::size_t first = 0, count = 0, used = 0;
+            };
+            std::unordered_map<Corners, Range, CornerHash> accepted;
+            accepted.reserve(session.getCommonBaseIndices().size() + session.getOurBaseIndices().size() +
+                             session.getTheirBaseIndices().size());
+            Corners key;
+            auto identify = [&](const PolygonMesh& mesh, const FaceIndices& face) -> const Corners& {
+                key.clear();
+                for (auto index : face) key.push_back(mesh.getVertices().at(index));
+                std::rotate(key.begin(), std::min_element(key.begin(), key.end()), key.end());
+                return key;
+            };
+            for (const auto& f : session.getCommonBaseIndices()) ++accepted[identify(base, f)].count;
+            for (const auto& f : session.getOurBaseIndices()) ++accepted[identify(ours, f)].count;
+            for (const auto& f : session.getTheirBaseIndices()) ++accepted[identify(theirs, f)].count;
+
+            std::size_t total = 0;
+            for (auto& entry : accepted) {
+                entry.second.first = total;
+                total += entry.second.count;
+            }
+            std::vector<Match> slots(total);
+            std::vector<Match*> order;
+            order.reserve(total);
+            auto attach = [&](const PolygonMesh& mesh, std::size_t Match::* field) {
+                for (auto& entry : accepted) entry.second.used = 0;
+                for (std::size_t i = 0; i < mesh.getFaces().size(); ++i) {
+                    auto it = accepted.find(identify(mesh, mesh.getFaces()[i]));
+                    if (it == accepted.end()) continue;
+                    auto& range = it->second;
+                    if (range.used == range.count) continue;
+                    auto& match = slots[range.first + range.used++];
+                    match.*field = i;
+                    if (field == &Match::ours || (field == &Match::theirs && match.ours == missing))
+                        order.push_back(&match);
+                }
+            };
+            attach(base, &Match::base);
+            attach(ours, &Match::ours);
+            attach(theirs, &Match::theirs);
+            if (order.size() != total) throw std::logic_error("Missing source for an accepted OBJ face.");
+            std::vector<Match> result;
+            result.reserve(total);
+            for (const auto* match : order) result.push_back(*match);
+            return result;
+        }
+
+        // Local faces keep their source order. Place incoming runs just before
+        // their next shared face, including when an entire object was replaced.
+        void insertIncoming(std::vector<Match>& matches, std::size_t theirCount) {
+            const auto localEnd =
+                std::find_if(matches.begin(), matches.end(), [](const auto& m) { return m.ours == missing; });
+            if (localEnd == matches.end()) return;
+            const auto localCount = static_cast<std::size_t>(localEnd - matches.begin());
+            std::vector<std::size_t> next(theirCount, localCount);
+            for (std::size_t i = 0; i < localCount; ++i)
+                if (matches[i].theirs != missing) next[matches[i].theirs] = i;
+            for (std::size_t i = next.size(); i > 1; --i)
+                if (next[i - 2] == localCount) next[i - 2] = next[i - 1];
+
+            std::map<std::size_t, std::vector<Match>> additions;
+            for (auto it = localEnd; it != matches.end(); ++it) additions[next[it->theirs]].push_back(*it);
+            std::vector<Match> ordered;
+            ordered.reserve(matches.size());
+            auto start = matches.begin();
+            for (const auto& [end, incoming] : additions) {
+                ordered.insert(ordered.end(), start, matches.begin() + end);
+                ordered.insert(ordered.end(), incoming.begin(), incoming.end());
+                start = matches.begin() + end;
+            }
+            ordered.insert(ordered.end(), start, localEnd);
+            matches = std::move(ordered);
+        }
+
+        struct Section {
+                std::string_view object, groups;
+        };
+        struct Layout {
+                std::map<std::size_t, Section> sections;
+                std::vector<const MeshAnnotation*> comments;
+                std::size_t leadingObject = missing;
+
+                std::size_t faceCount;
+                explicit Layout(const PolygonMesh& mesh) : faceCount(mesh.getFaces().size()) {
+                    Section current;
+                    sections.emplace(0, current);
+                    for (const auto& record : mesh.getAnnotations()) {
+                        if (record.kind == Kind::Comment) {
+                            comments.push_back(&record);
+                            continue;
+                        }
+                        if (record.kind == Kind::Object) {
+                            if (record.vertexCount == 0 && record.faceCount == 0) leadingObject = comments.size();
+                            current.object = record.text;
+                        } else
+                            current.groups = record.text;
+                        sections[record.faceCount] = current;
+                    }
+                }
+                Section at(std::size_t face) const {
+                    if (face == missing) return {};
+                    return std::prev(sections.upper_bound(face))->second;
+                }
+        };
+
+        std::string combineGroups(std::string_view ours, std::string_view theirs) {
+            std::string result, name;
+            std::unordered_set<std::string> seen;
+            for (auto names : {ours, theirs}) {
+                std::istringstream input{std::string(names)};
+                while (input >> name) {
+                    if (!seen.insert(name).second) continue;
+                    if (!result.empty()) result += ' ';
+                    result += name;
+                }
+            }
+            return result;
+        }
+
+        // Apply single-sided edits. When both branches rename one object, a second
+        // active 'o' would replace the first, so keep the alternate as a comment.
+        struct Declarations {
+                std::string object, groups, alternate;
+                std::array<std::string_view, 6> previous{};
+                void emit(PolygonMesh& output, Section base, Section ours, Section theirs) {
+                    // Only resolve names and split group lists at section changes.
+                    const std::array current{base.object, base.groups,   ours.object,
+                                             ours.groups, theirs.object, theirs.groups};
+                    if (previous == current) return;
+                    previous = current;
+                    auto name = ours.object == base.object ? theirs.object : ours.object;
+                    bool conflict =
+                        ours.object != base.object && theirs.object != base.object && ours.object != theirs.object;
+                    auto other = conflict ? theirs.object : std::string_view{};
+                    if (object != name) {
+                        object = name;
+                        output.annotate(Kind::Object, object);
+                        alternate.clear();
+                    }
+                    if (other != alternate) {
+                        alternate = other;
+                        if (!alternate.empty())
+                            output.annotate(Kind::Comment, "# morf: alternate object (theirs): " + alternate);
+                    }
+                    auto membership = ours.groups == base.groups ? theirs.groups : ours.groups;
+                    std::string combined;
+                    if (ours.groups != base.groups && theirs.groups != base.groups && ours.groups != theirs.groups) {
+                        combined = combineGroups(ours.groups, theirs.groups);
+                        membership = combined;
+                    }
+                    if (groups != membership) {
+                        groups = membership;
+                        output.annotate(Kind::Groups, groups);
+                    }
+                }
+        };
+
+        // Keep comments near their original vertices or the next surviving face.
+        // A repeated comment in one document may describe multiple different sections.
+        struct Comments {
+                std::vector<std::string_view> header;
+                std::multimap<std::size_t, std::string_view> vertex, face;
+
+                Comments(const Layout& base, const Layout& ours, const Layout& theirs,
+                         const std::vector<Match>& matches, std::size_t vertexCount) {
+                    auto same = [](const auto& a, const auto& b) {
+                        return std::equal(a.begin(), a.end(), b.begin(), b.end(),
+                                          [](auto l, auto r) { return l->text == r->text; });
+                    };
+                    const bool shared = same(ours.comments, theirs.comments);
+                    const bool takeTheirs = !shared && same(base.comments, ours.comments);
+                    auto positions = [&](const Layout& source, std::size_t Match::* field) {
+                        std::vector<std::size_t> result;
+                        if (!source.comments.empty() && source.comments.back()->faceCount > 0) {
+                            result.resize(source.faceCount + 1, missing);
+                            result.back() = matches.size();
+                            for (std::size_t i = 0; i < matches.size(); ++i) {
+                                auto index = matches[i].*field;
+                                if (index != missing) result[index] = i;
+                            }
+                        }
+                        return result;
+                    };
+                    auto local = positions(ours, &Match::ours);
+                    auto incoming = positions(theirs, &Match::theirs);
+                    std::unordered_map<std::string_view, std::size_t> copies;
+                    auto add = [&](const Layout& source, const FaceIndices& indices, bool supplement) {
+                        std::size_t next = 0;
+                        for (std::size_t i = 0; i < source.comments.size(); ++i) {
+                            const auto& record = *source.comments[i];
+                            if (supplement && copies[record.text] > 0) {
+                                --copies[record.text];
+                                continue;
+                            }
+                            if (!supplement) ++copies[record.text];
+                            if (record.faceCount == 0) {
+                                if (record.vertexCount == 0 && i < source.leadingObject)
+                                    header.push_back(record.text);
+                                else
+                                    vertex.emplace(std::min(record.vertexCount, vertexCount), record.text);
+                                continue;
+                            }
+                            auto anchor = indices[record.faceCount];
+                            // A whole object may have been replaced. Prefer the other
+                            // copy of a shared comment to skipping the entire section.
+                            if (anchor == missing && shared && theirs.comments[i]->faceCount > 0)
+                                anchor = incoming[theirs.comments[i]->faceCount];
+                            if (anchor == missing) {
+                                next = std::max(next, record.faceCount);
+                                while (next < source.faceCount && indices[next] == missing) ++next;
+                                anchor = indices[next];
+                            }
+                            face.emplace(anchor, record.text);
+                        }
+                    };
+                    if (!takeTheirs) add(ours, local, false);
+                    if (takeTheirs || (!shared && !same(base.comments, theirs.comments)))
+                        add(theirs, incoming, !takeTheirs);
+                }
+
+                static void emit(PolygonMesh& output, const std::multimap<std::size_t, std::string_view>& records,
+                                 std::size_t index) {
+                    auto range = records.equal_range(index);
+                    for (auto it = range.first; it != range.second; ++it)
+                        output.annotate(Kind::Comment, std::string(it->second));
+                }
+        };
+    } // namespace
+
+    PolygonMesh ObjIO::merge(const ComparisonSession& session, const PolygonMesh& base, const PolygonMesh& ours,
+                             const PolygonMesh& theirs) {
+        if (session.getMode() != "merge" || !session.isResolved())
+            throw std::logic_error("Cannot save an unresolved OBJ merge.");
+        // A trivial three-way merge can retain the exact declaration sequence,
+        // including empty objects and sections without any accepted faces.
+        auto identical = [](const PolygonMesh& a, const PolygonMesh& b) {
+            return a.getVertices() == b.getVertices() && a.getFaces() == b.getFaces() &&
+                   a.getAnnotations() == b.getAnnotations();
+        };
+        if (identical(ours, theirs) || identical(base, theirs)) return ours;
+        if (identical(base, ours) && ours.getVertices() == theirs.getVertices() && ours.getFaces() == theirs.getFaces())
+            return theirs;
+
+        const Layout original(base), left(ours), right(theirs);
+        auto matches = matchFaces(session, base, ours, theirs);
+
+        const bool hasIncoming = !matches.empty() && matches.back().ours == missing;
+        insertIncoming(matches, theirs.getFaces().size());
+
+        // Retain local vertex order. Share existing positions with incoming faces.
+        FaceIndices local(ours.getVertices().size(), missing), incoming(theirs.getVertices().size(), missing);
+        for (const auto& match : matches) {
+            if (match.ours != missing)
+                for (auto i : ours.getFaces()[match.ours]) local[i] = 0;
+            else
+                for (auto i : theirs.getFaces()[match.theirs]) incoming[i] = 0;
+        }
+        std::vector<Point> vertices;
+        std::map<Point, std::size_t> known;
+        auto collect = [&](const PolygonMesh& mesh, FaceIndices& remap, bool share) {
+            for (std::size_t i = 0; i < remap.size(); ++i) {
+                if (remap[i] == missing) continue;
+                const auto& point = mesh.getVertices()[i];
+                if (hasIncoming) {
+                    auto inserted = known.try_emplace(point, vertices.size());
+                    if (share && !inserted.second) {
+                        remap[i] = inserted.first->second;
+                        continue;
+                    }
+                }
+                remap[i] = vertices.size();
+                vertices.push_back(point);
+            }
+        };
+        collect(ours, local, false);
+        collect(theirs, incoming, true);
+
+        PolygonMesh output;
+        Comments comments(original, left, right, matches, vertices.size());
+        for (auto comment : comments.header) output.annotate(Kind::Comment, std::string(comment));
+        Declarations declarations;
+        auto declare = [&](const Match& match, bool objectOnly) {
+            auto baseSection = original.at(match.base);
+            auto a = left.at(match.ours), b = right.at(match.theirs);
+            if (objectOnly) baseSection.groups = a.groups = b.groups = {};
+            declarations.emit(output, baseSection, match.ours != missing ? a : b, match.theirs != missing ? b : a);
+        };
+        if (!matches.empty()) {
+            const auto& first = matches.front();
+            if ((first.ours == 0 && left.leadingObject != missing) ||
+                (first.theirs == 0 && right.leadingObject != missing))
+                declare(first, true);
+        }
+        for (const auto& point : vertices) {
+            Comments::emit(output, comments.vertex, output.getVertices().size());
+            output.addVertex(point);
+        }
+        Comments::emit(output, comments.vertex, vertices.size());
+        for (const auto& match : matches) {
+            Comments::emit(output, comments.face, output.getFaces().size());
+            const bool useOurs = match.ours != missing;
+            declare(match, false);
+            auto face = useOurs ? ours.getFaces()[match.ours] : theirs.getFaces()[match.theirs];
+            for (auto& index : face) index = useOurs ? local[index] : incoming[index];
+            output.addFace(std::move(face));
+        }
+        Comments::emit(output, comments.face, matches.size());
+        return output;
+    }
+} // namespace Morf
