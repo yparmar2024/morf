@@ -1,0 +1,21 @@
+# Authored mtllib must take precedence over unreferenced materials_precedence.mtl.
+mtllib materials_dark_red_green.mtl
+o panels
+v 0 0 0
+v 1 0 0
+v 0 1 0
+v 2 0 0
+v 3 0 0
+v 2 1 0
+v 4 0 0
+v 5 0 0
+v 4 1 0
+g dark_panel
+usemtl dark
+f 1 2 3
+g red_panel
+usemtl red
+f 4 5 6
+g green_panel
+usemtl green
+f 7 8 9

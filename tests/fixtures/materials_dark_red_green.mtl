@@ -1,0 +1,8 @@
+newmtl dark
+Kd 0.1 0.1 0.1
+
+newmtl red
+Kd 1 0 0
+
+newmtl green
+Kd 0 1 0
