@@ -157,6 +157,18 @@ TEST_CASE("Clip planes adapt cleanly across zoom out, zoom in, tiny meshes, and 
         REQUIRE(clip.far > 1000.0);
     }
 
+    SECTION("a wide plane viewed face-on uses its depth, not its width") {
+        const BoundingBox flat{{-3000000.0f, -1.0f, 0.0f}, {3000000.0f, 1.0f, 0.0f}};
+        auto camera = makeViewerCamera();
+        camera.target = {0.0f, 0.0f, 0.0f};
+        camera.position = {0.0f, 0.0f, 5.0f};
+        const auto clip = computeClipPlanes(camera, flat);
+        REQUIRE(clip.near > 0.0);
+        REQUIRE(clip.near < 5.0);
+        REQUIRE(clip.far > 5.0);
+        REQUIRE(clip.far < 10.0);
+    }
+
     SECTION("tiny mesh below default 0.01 near plane remains unclipped") {
         const BoundingBox tiny{{-0.001f, -0.001f, -0.001f}, {0.001f, 0.001f, 0.001f}};
         auto camera = makeViewerCamera();
