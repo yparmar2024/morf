@@ -143,6 +143,16 @@ namespace Morf {
             }
         }
 
+        const auto remainingIndices = [](const std::vector<FaceAction>& plan) {
+            std::vector<std::size_t> remaining;
+            remaining.reserve(std::count(plan.begin(), plan.end(), FaceAction::Remaining));
+            for (std::size_t i = 0; i < plan.size(); ++i)
+                if (plan[i] == FaceAction::Remaining) remaining.push_back(i);
+            return remaining;
+        };
+        const auto remainingRightAdds = remainingIndices(rightAddPlan);
+        const auto remainingRightRemoves = remainingIndices(rightRemovePlan);
+
         // Merge conflicts only occur between the following:
         // - left adds to right adds
         // - left adds to right removes
@@ -151,16 +161,14 @@ namespace Morf {
             if (leftAddPlan[i] == FaceAction::MatchedInactive) continue;
             const AABB lBox = getFaceBox(activeLeftAdds_[i], leftVertices_);
 
-            for (std::size_t j = 0; j < activeRightAdds_.size(); ++j) {
-                if (rightAddPlan[j] == FaceAction::Discard) continue;
+            for (std::size_t j : remainingRightAdds) {
                 if (boxesOverlap(lBox, getFaceBox(activeRightAdds_[j], rightVertices_))) {
                     leftAddPlan[i] = FaceAction::KeepActive;
                     rightAddPlan[j] = FaceAction::KeepActive;
                 }
             }
 
-            for (std::size_t j = 0; j < activeRightRemoves_.size(); ++j) {
-                if (rightRemovePlan[j] == FaceAction::Discard) continue;
+            for (std::size_t j : remainingRightRemoves) {
                 if (boxesOverlap(lBox, getFaceBox(activeRightRemoves_[j], baseVertices_))) {
                     leftAddPlan[i] = FaceAction::KeepActive;
                     rightRemovePlan[j] = FaceAction::KeepActive;
@@ -172,8 +180,7 @@ namespace Morf {
             if (leftRemovePlan[i] == FaceAction::Discard) continue;
             const AABB lBox = getFaceBox(activeLeftRemoves_[i], baseVertices_);
 
-            for (std::size_t j = 0; j < activeRightAdds_.size(); ++j) {
-                if (rightAddPlan[j] == FaceAction::Discard) continue;
+            for (std::size_t j : remainingRightAdds) {
                 if (boxesOverlap(lBox, getFaceBox(activeRightAdds_[j], rightVertices_))) {
                     leftRemovePlan[i] = FaceAction::KeepActive;
                     rightAddPlan[j] = FaceAction::KeepActive;
