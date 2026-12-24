@@ -19,6 +19,13 @@ target_compile_definitions(morf_core_tests PRIVATE MORF_FIXTURES_DIR="${CMAKE_CU
 add_test(NAME core COMMAND morf_core_tests)
 set_tests_properties(core PROPERTIES TIMEOUT 30)
 
+add_executable(morf_gui_tests
+    viewer_tests.cpp
+)
+target_link_libraries(morf_gui_tests PRIVATE morfGui Catch2::Catch2WithMain)
+add_test(NAME viewer COMMAND morf_gui_tests)
+set_tests_properties(viewer PROPERTIES TIMEOUT 30)
+
 # GIT_CONFIG_GLOBAL keeps the CLI scenarios independent of the user's configuration.
 find_package(Git 2.32 REQUIRED)
 foreach(scenario IN ITEMS help arguments input_errors headless literal_paths init init_existing init_comment init_partial init_failure git_drivers lfs)

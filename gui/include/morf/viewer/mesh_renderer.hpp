@@ -22,7 +22,10 @@ namespace Morf {
             ::Model theirAddsModel_ = {0};
             ::Model theirRemovesModel_ = {0};
 
+            std::optional<BoundingBox> bounds_;
             bool loaded_ = false;
+
+            std::optional<BoundingBox> computeBounds() const;
 
         public:
             void createModels(const ComparisonSession& session);

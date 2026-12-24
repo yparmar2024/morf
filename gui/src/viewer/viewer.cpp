@@ -1,6 +1,7 @@
 // morf - gui/src/viewer/viewer.cpp
 #include "morf/merge/comparison_session.hpp"
 #include "morf/performance/timing.hpp"
+#include "morf/viewer/camera_projection.hpp"
 #include "morf/viewer/viewer.hpp"
 #include "raymath.h"
 #include "rcamera.h"
@@ -70,48 +71,41 @@ namespace Morf {
 
             ClearBackground({36, 43, 56, 255});
 
+            // OpenGL viewports use framebuffer pixels; GUI and mouse coordinates use window units.
+            const int renderWidth = GetRenderWidth();
+            const int renderHeight = GetRenderHeight();
+            const auto clipPlanes = computeClipPlanes(camera_, renderer.bounds());
+
             if (session.isResolved()) {
-                BeginMode3D(camera_);
-
-                renderer.drawFullView();
-
-                EndMode3D();
+                if (renderWidth > 0 && renderHeight > 0) {
+                    BeginMode3D(camera_);
+                    applyPerspectiveProjection(
+                        camera_, static_cast<double>(renderWidth) / static_cast<double>(renderHeight), clipPlanes);
+                    renderer.drawFullView();
+                    EndMode3D();
+                }
             } else {
-                // OpenGL viewports use framebuffer pixels; GUI and mouse coordinates use window units.
-                const int renderWidth = GetRenderWidth();
-                const int renderHeight = GetRenderHeight();
                 const int leftWidth = renderWidth / 2;
-                rlViewport(0, 0, leftWidth, renderHeight);
-                BeginMode3D(camera_);
+                const int rightWidth = renderWidth - leftWidth;
+                if (renderHeight > 0 && leftWidth > 0) {
+                    rlViewport(0, 0, leftWidth, renderHeight);
+                    BeginMode3D(camera_);
+                    applyPerspectiveProjection(
+                        camera_, static_cast<double>(leftWidth) / static_cast<double>(renderHeight), clipPlanes);
+                    renderer.drawLeftView();
+                    renderer.drawHighlight(session);
+                    EndMode3D();
+                }
 
-                rlMatrixMode(RL_PROJECTION);
-                rlLoadIdentity();
-
-                double aspect = (double)(GetScreenWidth() / 2.0f) / (double)GetScreenHeight();
-                double top = 0.01 * tan(camera_.fovy * 0.5 * DEG2RAD);
-                double right = top * aspect;
-
-                rlFrustum(-right, right, -top, top, 0.01, 1000.0);
-                rlMatrixMode(RL_MODELVIEW);
-
-                renderer.drawLeftView();
-                renderer.drawHighlight(session);
-
-                EndMode3D();
-
-                rlViewport(leftWidth, 0, renderWidth - leftWidth, renderHeight);
-                BeginMode3D(camera_);
-
-                rlMatrixMode(RL_PROJECTION);
-                rlLoadIdentity();
-
-                rlFrustum(-right, right, -top, top, 0.01, 1000.0);
-                rlMatrixMode(RL_MODELVIEW);
-
-                renderer.drawRightView();
-                renderer.drawHighlight(session);
-
-                EndMode3D();
+                if (renderHeight > 0 && rightWidth > 0) {
+                    rlViewport(leftWidth, 0, rightWidth, renderHeight);
+                    BeginMode3D(camera_);
+                    applyPerspectiveProjection(
+                        camera_, static_cast<double>(rightWidth) / static_cast<double>(renderHeight), clipPlanes);
+                    renderer.drawRightView();
+                    renderer.drawHighlight(session);
+                    EndMode3D();
+                }
 
                 rlViewport(0, 0, renderWidth, renderHeight);
             }
@@ -168,31 +162,10 @@ namespace Morf {
         const auto box = renderer.bounds();
         const float height = GetScreenHeight();
         const float width = GetScreenWidth() / (split ? 2.0f : 1.0f);
-        const int margin = std::max(ViewerUi::headerHeight, split ? ViewerUi::toolbarHeight : ViewerUi::footerHeight);
-        if (!box || width <= 0 || height <= 2 * margin) return;
-
-        // Keep the orbit direction. Fit all eight corners in perspective, leaving
-        // room for the controls above and below the center of the viewport.
-        const Vector3 center = Vector3Lerp(box->min, box->max, 0.5f);
-        const Vector3 forward = GetCameraForward(&camera_);
-        const Vector3 right = Vector3Normalize(GetCameraRight(&camera_));
-        const Vector3 up = Vector3CrossProduct(right, forward);
-        const float slope = 0.90f * std::tan(camera_.fovy * DEG2RAD * 0.5f) / height;
-        float distance = 0.0f;
-        for (float x : {box->min.x, box->max.x}) {
-            for (float y : {box->min.y, box->max.y}) {
-                for (float z : {box->min.z, box->max.z}) {
-                    const auto offset = Vector3Subtract({x, y, z}, center);
-                    const float horizontal = std::abs(Vector3DotProduct(offset, right)) / (slope * width);
-                    const float vertical = std::abs(Vector3DotProduct(offset, up)) / (slope * (height - 2 * margin));
-                    distance = std::max(distance,
-                                        std::max({horizontal, vertical, 0.02f}) - Vector3DotProduct(offset, forward));
-                }
-            }
-        }
-        if (!std::isfinite(distance)) return;
-        camera_.target = center;
-        camera_.position = Vector3Subtract(center, Vector3Scale(forward, distance));
+        const float margin = static_cast<float>(
+            std::max(ViewerUi::headerHeight, split ? ViewerUi::toolbarHeight : ViewerUi::footerHeight));
+        if (!box) return;
+        fitCameraToBounds(camera_, *box, width, height, margin);
     }
 
     void Viewer::updateCamera() {
