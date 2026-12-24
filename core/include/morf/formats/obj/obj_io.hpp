@@ -9,6 +9,7 @@
 #include <string>
 
 namespace Morf {
+    class ComparisonSession;
     class ObjIO {
         public:
             static ObjModel parse(const std::string& filePath);
@@ -16,6 +17,8 @@ namespace Morf {
             static ObjModel parse(const std::string& filePath, std::ostream& diagnostics,
                                   std::vector<std::string>* faceMaterials = nullptr);
             static PolygonMesh convert(const ObjModel& model);
+            static PolygonMesh merge(const ComparisonSession& session, const PolygonMesh& base, const PolygonMesh& ours,
+                                     const PolygonMesh& theirs);
             static void write(const std::string& filePath, const PolygonMesh& model);
     };
 } // namespace Morf

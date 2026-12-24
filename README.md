@@ -47,7 +47,17 @@ morf merge --mtl scene.mtl base.obj ours.obj theirs.obj
 
 The viewer uses diffuse RGB colors from one shared MTL library for every input. Unassigned faces and faces without a usable color appear gray. Turn off **Geometry tints** to see the shaded material colors alone. Solid outlines mark additions and dashed outlines mark removals.
 
-The library is read-only. Saving a merge in this mode requires explicit confirmation because the geometry-only OBJ writer discards material library references and face assignments.
+The library is read-only. Saving a merge in this mode requires explicit confirmation because saving discards material library references and face assignments (along with UVs, normals, and smoothing).
+
+### OBJ structure during a merge
+
+Morf compares geometry independently of comments, object names and groups. Saving keeps the order of surviving local faces and places incoming faces before their next shared face when possible. Vertex indices can change.
+
+- For an object or group edit on one side, Morf uses the edited value.
+- If both sides rename the same object differently, our name stays active and the other name appears in a comment. Competing group assignments are combined.
+- Morf keeps comments from both sides when both edit them. Placement is approximate, and inline comments become separate lines. Review any comments that describe geometry counts after editing.
+
+Empty declarations may disappear when Morf rebuilds the mesh. UVs, normals, smoothing and materials are still omitted from saved merges.
 
 ### Git LFS
 

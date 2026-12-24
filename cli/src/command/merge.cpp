@@ -80,13 +80,7 @@ namespace Morf {
             throw std::runtime_error("Merge canceled; no output was saved.");
 
         if (session.isResolved()) {
-            auto [mergedVertices, mergedFaces] = session.getMergedGeometry();
-
-            PolygonMesh model;
-            model.reserve(mergedVertices.size(), mergedFaces.size());
-            for (const auto& v : mergedVertices) model.addVertex(v);
-            for (auto& f : mergedFaces) model.addFace(std::move(f));
-
+            const auto model = ObjIO::merge(session, baseModel, ourModel, theirModel);
             checkPreviewOutput(mtlPath, outputPath);
             ObjIO::write(outputPath, model);
         } else {
