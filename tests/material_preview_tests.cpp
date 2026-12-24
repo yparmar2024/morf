@@ -158,3 +158,21 @@ TEST_CASE("Merge preview follows source faces from both panels through a conflic
     REQUIRE(rgb(preview.color(ModelSide::Theirs, session.getTheirBaseFaces().sources.at(0))) ==
             std::array{1.0f, 0.0f, 0.0f});
 }
+
+TEST_CASE("Equal face keys pair by authored order after sorting", "[mtl-preview]") {
+    PolygonMesh base, target;
+    for (auto* mesh : {&base, &target}) {
+        for (const auto& vertex :
+             {std::array{0.0f, 0.0f, 0.0f}, std::array{1.0f, 0.0f, 0.0f}, std::array{0.0f, 1.0f, 0.0f}})
+            mesh->addVertex(vertex);
+    }
+    for (int i = 0; i < 80; ++i) base.addFace({0, 1, 2});
+    target.addFace({0, 1, 2});
+    DeltaSources sources;
+    const auto delta = MeshDiff::computeDelta(base, target, &sources);
+    REQUIRE(delta.common.size() == 1);
+    REQUIRE(sources.commonBase == std::vector<std::size_t>{0});
+    REQUIRE(sources.removed.front() == 1);
+    REQUIRE(sources.removed.back() == 79);
+    REQUIRE(std::is_sorted(sources.removed.begin(), sources.removed.end()));
+}

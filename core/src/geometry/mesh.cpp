@@ -47,7 +47,8 @@ namespace Morf {
                           if (vA[1] != vB[1]) return vA[1] < vB[1];
                           if (vA[2] != vB[2]) return vA[2] < vB[2];
                       }
-                      return false;
+                      // Order coincident occurrences by authored position. Cross-model equality still compares XYZ.
+                      return first.source < second.source;
                   });
         return canonicalFaces;
     }

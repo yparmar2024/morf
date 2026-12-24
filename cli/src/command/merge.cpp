@@ -14,6 +14,8 @@
 #include <filesystem>
 #include <optional>
 #include <stdexcept>
+#include <system_error>
+#include <utility>
 #include <vector>
 
 namespace Morf {
@@ -21,6 +23,16 @@ namespace Morf {
         std::string ext = std::filesystem::path(filePath).extension().string();
         std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
         return ext;
+    }
+
+    static void checkPreviewOutput(const std::string& mtlPath, const std::string& outputPath) {
+        if (mtlPath.empty()) return;
+        std::error_code error;
+        if (std::filesystem::equivalent(mtlPath, outputPath, error))
+            throw std::runtime_error("The merge output and preview library refer to the same file.");
+        if (error)
+            throw std::runtime_error("Could not verify that the merge output and preview library are separate files: " +
+                                     error.message());
     }
 
     int Merge::run(const std::string& baseFilePath, const std::string& ourFilePath, const std::string& theirFilePath,
@@ -35,6 +47,9 @@ namespace Morf {
         if (!std::filesystem::exists(theirFilePath)) {
             throw std::runtime_error("Their file '" + theirFilePath + "' does not exist.");
         }
+
+        const auto& outputPath = outputFilePath.empty() ? ourFilePath : outputFilePath;
+        if (!benchmark) checkPreviewOutput(mtlPath, outputPath);
 
         // TODO: Parse extension and then the compute model based on that, create a Format Factory
         // For now, assume .obj file format
@@ -68,12 +83,11 @@ namespace Morf {
             auto [mergedVertices, mergedFaces] = session.getMergedGeometry();
 
             PolygonMesh model;
+            model.reserve(mergedVertices.size(), mergedFaces.size());
             for (const auto& v : mergedVertices) model.addVertex(v);
-            for (const auto& f : mergedFaces) model.addFace(f);
+            for (auto& f : mergedFaces) model.addFace(std::move(f));
 
-            const auto& outputPath = outputFilePath.empty() ? ourFilePath : outputFilePath;
-            if (library && std::filesystem::equivalent(mtlPath, outputPath))
-                throw std::runtime_error("The merge output and preview library refer to the same file.");
+            checkPreviewOutput(mtlPath, outputPath);
             ObjIO::write(outputPath, model);
         } else {
             throw std::runtime_error("Merge aborted with " + std::to_string(session.getTotalConflicts()) +
