@@ -319,9 +319,10 @@ namespace Morf {
         ourRemoves_ = buildGroup(base, session.getOurRemovedFaces(), ModelSide::Base, Change::Removed, false, true);
         theirAdds_ = buildGroup(theirs, session.getTheirAddedFaces(), ModelSide::Theirs, Change::Added, false, true);
         theirRemoves_ = buildGroup(base, session.getTheirRemovedFaces(), ModelSide::Base, Change::Removed, false, true);
+        bounds_ = computeBounds();
     }
 
-    std::optional<BoundingBox> MeshRenderer::bounds() const {
+    std::optional<BoundingBox> MeshRenderer::computeBounds() const {
         std::optional<BoundingBox> bounds;
         for (const auto* group : {&baseCommon_, &leftBaseCommon_, &rightBaseCommon_, &ourCommon_, &theirCommon_,
                                   &ourAdds_, &ourRemoves_, &theirAdds_, &theirRemoves_}) {
@@ -449,6 +450,7 @@ namespace Morf {
     }
 
     void MeshRenderer::unloadModels() {
+        bounds_.reset();
         for (auto* group : {&baseCommon_, &leftBaseCommon_, &rightBaseCommon_, &ourCommon_, &theirCommon_, &ourAdds_,
                             &ourRemoves_, &theirAdds_, &theirRemoves_}) {
             if (group->model.meshCount) UnloadModel(group->model);

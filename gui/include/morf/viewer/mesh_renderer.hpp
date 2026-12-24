@@ -25,9 +25,11 @@ namespace Morf {
 
             const MaterialPreview* preview_;
             Shader lighting_{};
+            std::optional<BoundingBox> bounds_;
             int tintLocation_ = -1;
             bool showTints_ = true;
 
+            std::optional<BoundingBox> computeBounds() const;
             void unloadModels();
             void initLighting();
             void drawGroup(const RenderGroup& group, Change change = Change::None) const;
@@ -40,7 +42,7 @@ namespace Morf {
             MeshRenderer& operator=(const MeshRenderer&) = delete;
 
             void createModels(const ComparisonSession& session);
-            std::optional<BoundingBox> bounds() const;
+            std::optional<BoundingBox> bounds() const { return bounds_; }
             void setShowTints(bool show) { showTints_ = show; }
             void drawFullView() const;
             void drawLeftView() const;
