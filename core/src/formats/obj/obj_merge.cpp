@@ -37,16 +37,17 @@ namespace Morf {
                 std::size_t base = missing, ours = missing, theirs = missing;
         };
 
-        // The session contains rotated, sorted polygons. Rejoin by the same cyclic
-        // coordinate order as MeshDiff, retaining one slot per accepted occurrence.
+        // The session contains rotated, sorted polygons. When source ordinals are
+        // available, anchor each accepted face directly to its source slot before
+        // pairing cross-side matches. Otherwise fall back to cyclic coordinate matching.
         std::vector<Match> matchFaces(const ComparisonSession& session, const PolygonMesh& base,
                                       const PolygonMesh& ours, const PolygonMesh& theirs) {
-            struct Range {
-                    std::size_t first = 0, count = 0, used = 0;
-            };
-            std::unordered_map<Corners, Range, CornerHash> accepted;
-            accepted.reserve(session.getCommonBaseIndices().size() + session.getOurBaseIndices().size() +
-                             session.getTheirBaseIndices().size());
+            const auto& common = session.getCommonBaseFaces();
+            const auto& ourAdds = session.getOurBaseFaces();
+            const auto& theirAdds = session.getTheirBaseFaces();
+            const bool tracked = !common.sources.empty() || !ourAdds.sources.empty() || !theirAdds.sources.empty();
+            const std::size_t totalCount = common.indices.size() + ourAdds.indices.size() + theirAdds.indices.size();
+
             Corners key;
             auto identify = [&](const PolygonMesh& mesh, const FaceIndices& face) -> const Corners& {
                 key.clear();
@@ -54,9 +55,111 @@ namespace Morf {
                 std::rotate(key.begin(), std::min_element(key.begin(), key.end()), key.end());
                 return key;
             };
-            for (const auto& f : session.getCommonBaseIndices()) ++accepted[identify(base, f)].count;
-            for (const auto& f : session.getOurBaseIndices()) ++accepted[identify(ours, f)].count;
-            for (const auto& f : session.getTheirBaseIndices()) ++accepted[identify(theirs, f)].count;
+
+            if (tracked) {
+                if (common.sources.size() != common.indices.size() ||
+                    ourAdds.sources.size() != ourAdds.indices.size() ||
+                    theirAdds.sources.size() != theirAdds.indices.size())
+                    throw std::invalid_argument("Geometry and source face counts differ.");
+
+                struct SlotGroup {
+                        std::vector<std::size_t> slots;
+                        std::size_t used = 0;
+                };
+                std::vector<Match> slots;
+                slots.reserve(totalCount);
+                std::vector<bool> usedBase(base.getFaces().size(), false);
+                std::vector<bool> usedOurs(ours.getFaces().size(), false);
+                std::vector<bool> usedTheirs(theirs.getFaces().size(), false);
+                std::unordered_map<Corners, SlotGroup, CornerHash> commonByKey;
+                std::unordered_map<Corners, SlotGroup, CornerHash> oursByKey;
+                commonByKey.reserve(common.sources.size());
+                oursByKey.reserve(ourAdds.sources.size());
+
+                auto anchor = [&](const ComparisonSession::Faces& bucket, const PolygonMesh& mesh,
+                                  std::vector<bool>& used, std::size_t Match::* field,
+                                  std::unordered_map<Corners, SlotGroup, CornerHash>* lookup) {
+                    for (std::size_t source : bucket.sources) {
+                        if (source >= mesh.getFaces().size())
+                            throw std::out_of_range("Accepted OBJ face source index out of range.");
+                        if (used[source]) throw std::logic_error("Duplicate source for an accepted OBJ face.");
+                        used[source] = true;
+                        Match match;
+                        match.*field = source;
+                        if (lookup) (*lookup)[identify(mesh, mesh.getFaces()[source])].slots.push_back(slots.size());
+                        slots.push_back(match);
+                    }
+                };
+                anchor(common, base, usedBase, &Match::base, &commonByKey);
+                anchor(ourAdds, ours, usedOurs, &Match::ours, &oursByKey);
+                anchor(theirAdds, theirs, usedTheirs, &Match::theirs, nullptr);
+
+                // Sort slots within each key by anchored ordinal so coincident
+                // cross-side matches pair in authored order even after conflict decisions.
+                auto sortSlots = [&](std::unordered_map<Corners, SlotGroup, CornerHash>& table,
+                                     std::size_t Match::* field) {
+                    for (auto& [_, group] : table) {
+                        if (group.slots.size() > 1) {
+                            std::sort(group.slots.begin(), group.slots.end(),
+                                      [&](std::size_t a, std::size_t b) { return slots[a].*field < slots[b].*field; });
+                        }
+                    }
+                };
+                sortSlots(commonByKey, &Match::base);
+                sortSlots(oursByKey, &Match::ours);
+
+                auto attachUnclaimed = [&](const PolygonMesh& mesh, const std::vector<bool>& used,
+                                           std::size_t Match::* field,
+                                           std::unordered_map<Corners, SlotGroup, CornerHash>& primary,
+                                           std::unordered_map<Corners, SlotGroup, CornerHash>* secondary) {
+                    for (auto& [_, group] : primary) group.used = 0;
+                    if (secondary)
+                        for (auto& [_, group] : *secondary) group.used = 0;
+                    for (std::size_t i = 0; i < mesh.getFaces().size(); ++i) {
+                        if (used[i]) continue;
+                        const auto& faceKey = identify(mesh, mesh.getFaces()[i]);
+                        if (auto it = primary.find(faceKey);
+                            it != primary.end() && it->second.used < it->second.slots.size()) {
+                            slots[it->second.slots[it->second.used++]].*field = i;
+                            continue;
+                        }
+                        if (secondary) {
+                            if (auto it = secondary->find(faceKey);
+                                it != secondary->end() && it->second.used < it->second.slots.size()) {
+                                slots[it->second.slots[it->second.used++]].*field = i;
+                            }
+                        }
+                    }
+                };
+                attachUnclaimed(ours, usedOurs, &Match::ours, commonByKey, nullptr);
+                attachUnclaimed(theirs, usedTheirs, &Match::theirs, commonByKey, &oursByKey);
+
+                std::vector<Match> result;
+                result.reserve(totalCount);
+                for (const auto& match : slots) {
+                    if (match.ours != missing)
+                        result.push_back(match);
+                    else if (match.theirs == missing)
+                        throw std::logic_error("Missing source for an accepted OBJ face.");
+                }
+                const auto localEnd = result.size();
+                for (const auto& match : slots)
+                    if (match.ours == missing) result.push_back(match);
+                std::sort(result.begin(), result.begin() + localEnd,
+                          [](const Match& a, const Match& b) { return a.ours < b.ours; });
+                std::sort(result.begin() + localEnd, result.end(),
+                          [](const Match& a, const Match& b) { return a.theirs < b.theirs; });
+                return result;
+            }
+
+            struct Range {
+                    std::size_t first = 0, count = 0, used = 0;
+            };
+            std::unordered_map<Corners, Range, CornerHash> accepted;
+            accepted.reserve(totalCount);
+            for (const auto& f : common.indices) ++accepted[identify(base, f)].count;
+            for (const auto& f : ourAdds.indices) ++accepted[identify(ours, f)].count;
+            for (const auto& f : theirAdds.indices) ++accepted[identify(theirs, f)].count;
 
             std::size_t total = 0;
             for (auto& entry : accepted) {
