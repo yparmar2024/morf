@@ -1,14 +1,15 @@
 // morf - gui/src/viewer/viewer.cpp
-#define RAYGUI_IMPLEMENTATION
 #include "morf/merge/comparison_session.hpp"
 #include "morf/performance/timing.hpp"
+#include "morf/viewer/camera_projection.hpp"
 #include "morf/viewer/viewer.hpp"
-#include "raygui.h"
 #include "raymath.h"
 #include "rcamera.h"
 #include "rlgl.h"
+#include "viewer_ui.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <stdexcept>
 
 namespace Morf {
@@ -19,8 +20,8 @@ namespace Morf {
         camera_.projection = CAMERA_PERSPECTIVE;
 
         float dist = 5.0f;
-        float yaw = 0.0f;
-        float pitch = 0.5f;
+        float yaw = -0.58f;
+        float pitch = 0.32f;
         camera_.position = {camera_.target.x + dist * cosf(pitch) * cosf(yaw), camera_.target.y + dist * sinf(pitch),
                             camera_.target.z + dist * cosf(pitch) * sinf(yaw)};
     }
@@ -32,7 +33,7 @@ namespace Morf {
         // Maximize after initialization so drawing and mouse input use the same content area.
         InitWindow(960, 540, "morf - Raylib Viewer");
         if (!IsWindowReady()) throw std::runtime_error("Failed to initialize viewer window.");
-        SetWindowMinSize(GetMonitorWidth(0) * 0.50f, GetMonitorHeight(0) * 0.50f);
+        SetWindowMinSize(std::max(620, GetMonitorWidth(0) / 2), std::max(320, GetMonitorHeight(0) / 2));
         MaximizeWindow();
         rlDisableBackfaceCulling();
         SetTargetFPS(60);
@@ -45,9 +46,13 @@ namespace Morf {
                     CloseWindow();
                 }
         } cleanup{renderer};
+        ViewerUi ui;
         renderer.createModels(session);
 
-        focusOnFace(session);
+        if (session.isResolved())
+            fitModel(renderer, false);
+        else
+            focusOnFace(session);
         startup.stop();
         PhaseTimings::reportStartup();
 
@@ -59,109 +64,111 @@ namespace Morf {
                 if (session.getMode() == "diff") break;
                 confirmExit = true;
             }
-            if (!confirmExit)
-                updateCamera();
-            else
-                GuiLock();
+            if (ui.cameraEnabled(!session.isResolved(), confirmExit)) updateCamera();
+            if (!confirmExit && IsKeyPressed(KEY_F)) fitModel(renderer, !session.isResolved());
 
             BeginDrawing();
 
-            ClearBackground(RAYWHITE);
+            ClearBackground({36, 43, 56, 255});
+
+            // OpenGL viewports use framebuffer pixels; GUI and mouse coordinates use window units.
+            const int renderWidth = GetRenderWidth();
+            const int renderHeight = GetRenderHeight();
+            const auto clipPlanes = computeClipPlanes(camera_, renderer.bounds());
 
             if (session.isResolved()) {
-                BeginMode3D(camera_);
-
-                renderer.drawFullView();
-
-                EndMode3D();
-
-                const float btnWidth = 200.0f;
-                const float btnHeight = 40.0f;
-                const float panelW = btnWidth + 20.0f;
-                const float panelH = btnHeight + 40.0f;
-
-                float panelX = (GetScreenWidth() - panelW) / 2.0f;
-                float panelY = GetScreenHeight() - panelH - 30.0f;
-                const char* btnText = (session.getMode() == "diff") ? "Exit" : "Save & Exit";
-
-                if (GuiButton({panelX + 10.0f, panelY + 30.0f, btnWidth, btnHeight}, btnText)) {
-                    saveRequested = session.getMode() == "merge";
-                    exitRequested = true;
+                if (renderWidth > 0 && renderHeight > 0) {
+                    BeginMode3D(camera_);
+                    applyPerspectiveProjection(
+                        camera_, static_cast<double>(renderWidth) / static_cast<double>(renderHeight), clipPlanes);
+                    renderer.drawFullView();
+                    EndMode3D();
                 }
             } else {
-                // OpenGL viewports use framebuffer pixels; GUI and mouse coordinates use window units.
-                const int renderWidth = GetRenderWidth();
-                const int renderHeight = GetRenderHeight();
                 const int leftWidth = renderWidth / 2;
-                rlViewport(0, 0, leftWidth, renderHeight);
-                BeginMode3D(camera_);
+                const int rightWidth = renderWidth - leftWidth;
+                if (renderHeight > 0 && leftWidth > 0) {
+                    rlViewport(0, 0, leftWidth, renderHeight);
+                    BeginMode3D(camera_);
+                    applyPerspectiveProjection(
+                        camera_, static_cast<double>(leftWidth) / static_cast<double>(renderHeight), clipPlanes);
+                    renderer.drawLeftView();
+                    renderer.drawHighlight(session);
+                    EndMode3D();
+                }
 
-                rlMatrixMode(RL_PROJECTION);
-                rlLoadIdentity();
-
-                double aspect = (double)(GetScreenWidth() / 2.0f) / (double)GetScreenHeight();
-                double top = 0.01 * tan(camera_.fovy * 0.5 * DEG2RAD);
-                double right = top * aspect;
-
-                rlFrustum(-right, right, -top, top, 0.01, 1000.0);
-                rlMatrixMode(RL_MODELVIEW);
-
-                renderer.drawLeftView();
-                renderer.drawHighlight(session);
-
-                EndMode3D();
-
-                rlViewport(leftWidth, 0, renderWidth - leftWidth, renderHeight);
-                BeginMode3D(camera_);
-
-                rlMatrixMode(RL_PROJECTION);
-                rlLoadIdentity();
-
-                rlFrustum(-right, right, -top, top, 0.01, 1000.0);
-                rlMatrixMode(RL_MODELVIEW);
-
-                renderer.drawRightView();
-                renderer.drawHighlight(session);
-
-                EndMode3D();
+                if (renderHeight > 0 && rightWidth > 0) {
+                    rlViewport(leftWidth, 0, rightWidth, renderHeight);
+                    BeginMode3D(camera_);
+                    applyPerspectiveProjection(
+                        camera_, static_cast<double>(rightWidth) / static_cast<double>(renderHeight), clipPlanes);
+                    renderer.drawRightView();
+                    renderer.drawHighlight(session);
+                    EndMode3D();
+                }
 
                 rlViewport(0, 0, renderWidth, renderHeight);
-
-                DrawText("Our Changes", (GetScreenWidth() / 4) - (MeasureText("Our Changes", 30) / 2),
-                         GetScreenHeight() - 50, 30, BLACK);
-                DrawText("Their Changes", (3 * GetScreenWidth() / 4) - (MeasureText("Their Changes", 30) / 2),
-                         GetScreenHeight() - 50, 30, BLACK);
-                DrawRectangle(GetScreenWidth() / 2 - 2, 0, 4, GetScreenHeight(), BLACK);
-                buildMergePanel(session, renderer);
             }
 
-            DrawText("Left-drag to move\n\nRight-drag to orbit\n\nScroll to zoom", 10, 10, 20, BLACK);
-            DrawFPS(10, 100);
-
-            if (confirmExit) {
-                GuiUnlock();
-                DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), Fade(BLACK, 0.35f));
-                const bool resolved = session.isResolved();
-                const float width = std::min(480.0f, static_cast<float>(GetScreenWidth()));
-                const Rectangle bounds{(GetScreenWidth() - width) / 2.0f, (GetScreenHeight() - 170.0f) / 2.0f, width,
-                                       170.0f};
-                const int choice = GuiMessageBox(bounds, "Leave merge?",
-                                                 resolved ? "Save the merged model before leaving?"
-                                                          : "Unresolved conflicts remain. Discard this merge?",
-                                                 resolved ? "Save;Discard;Keep Editing" : "Discard;Keep Editing");
-                if (resolved && choice == 1) {
-                    saveRequested = true;
-                    exitRequested = true;
-                } else if (choice == (resolved ? 2 : 1)) {
-                    exitRequested = true;
-                } else if (choice >= 0) {
-                    confirmExit = false;
-                }
-            }
+            using Action = ViewerUi::Action;
+            const auto action = ui.draw(session, confirmExit);
             EndDrawing();
+
+            switch (action) {
+            case Action::Exit:
+            case Action::Discard:
+                exitRequested = true;
+                break;
+            case Action::SaveAndExit:
+            case Action::Save:
+                saveRequested = true;
+                exitRequested = true;
+                break;
+            case Action::Leave:
+                confirmExit = true;
+                break;
+            case Action::KeepEditing:
+                confirmExit = false;
+                break;
+            case Action::Fit:
+                fitModel(renderer, !session.isResolved());
+                break;
+            case Action::Previous:
+                session.prevConflict();
+                focusOnFace(session);
+                break;
+            case Action::Next:
+                session.nextConflict();
+                focusOnFace(session);
+                break;
+            case Action::Ours:
+            case Action::Theirs:
+                if (action == Action::Ours)
+                    session.acceptOurs();
+                else
+                    session.acceptTheirs();
+                renderer.createModels(session);
+                if (session.isResolved())
+                    fitModel(renderer, false);
+                else
+                    focusOnFace(session);
+                break;
+            case Action::None:
+                break;
+            }
         }
         rlEnableBackfaceCulling();
         return saveRequested;
+    }
+
+    void Viewer::fitModel(const MeshRenderer& renderer, bool split) {
+        const auto box = renderer.bounds();
+        const float height = GetScreenHeight();
+        const float width = GetScreenWidth() / (split ? 2.0f : 1.0f);
+        const float margin = static_cast<float>(
+            std::max(ViewerUi::headerHeight, split ? ViewerUi::toolbarHeight : ViewerUi::footerHeight));
+        if (!box) return;
+        fitCameraToBounds(camera_, *box, width, height, margin);
     }
 
     void Viewer::updateCamera() {
@@ -259,66 +266,5 @@ namespace Morf {
         camera_.position = {center.x + safeNormal.x * dist, center.y + safeNormal.y * dist,
                             center.z + safeNormal.z * dist};
         camera_.target = center;
-    }
-
-    void Viewer::buildMergePanel(ComparisonSession& session, MeshRenderer& renderer) {
-        const float width = GetScreenWidth();
-        const float height = GetScreenHeight();
-
-        int responsiveFontSize = std::max(10, (int)(height * 0.01f));
-        GuiSetStyle(DEFAULT, TEXT_SIZE, responsiveFontSize);
-
-        const float panelW = std::max(220.0f, width / 10.0f);
-
-        const float labelH = std::max(20.0f, 0.02f * height);
-        const float buttonH = std::max(30.0f, 0.03f * height);
-        const float spacing = std::max(8.0f, 0.01f * height);
-        const float padX = (0.05f) * panelW;
-        const float padY = std::max(15.0f, 0.02f * height);
-
-        const float panelH =
-            session.isResolved() ? (30.0f + labelH + padY) : (30.0f + labelH * 2 + spacing * 3 + buttonH * 2 + padY);
-
-        const float marginR = (0.01f) * width;
-        const float marginT = (0.01f) * height;
-
-        float panelX = width - panelW - marginR;
-        float panelY = marginT;
-
-        Rectangle panel = {panelX, panelY, panelW, panelH};
-        GuiWindowBox(panel, "Merge");
-
-        const float innerX = panelX + padX;
-        const float innerW = panelW - 2.0f * padX;
-        float currY = panelY + 2.0f * padY;
-
-        if (session.isResolved()) {
-            GuiLabel({innerX, currY, innerW, labelH}, "All conflicts resolved.");
-            return;
-        }
-
-        GuiLabel({innerX, currY, innerW, labelH},
-                 TextFormat("Conflict %d / %d", session.getSelectedIndex() + 1, session.getTotalConflicts()));
-        currY += labelH + spacing;
-
-        const float halfW = (innerW - spacing) / 2.0f;
-        if (GuiButton({innerX, currY, halfW, buttonH}, "Accept Ours")) {
-            session.acceptOurs();
-            renderer.createModels(session);
-        }
-        if (GuiButton({innerX + halfW + spacing, currY, halfW, buttonH}, "Accept Theirs")) {
-            session.acceptTheirs();
-            renderer.createModels(session);
-        }
-        currY += buttonH + spacing;
-
-        if (GuiButton({innerX, currY, halfW, buttonH}, "Previous")) {
-            session.prevConflict();
-            focusOnFace(session);
-        }
-        if (GuiButton({innerX + halfW + spacing, currY, halfW, buttonH}, "Next")) {
-            session.nextConflict();
-            focusOnFace(session);
-        }
     }
 } // namespace Morf

@@ -57,6 +57,7 @@ namespace Morf {
                 buildModel(session.getBaseVertices(), session.getTheirRemovedIndices(), {255, 0, 0, 180});
 
             initLighting();
+            bounds_ = computeBounds();
         } catch (...) {
             unloadModels();
             throw;
@@ -242,6 +243,24 @@ namespace Morf {
         return model;
     }
 
+    std::optional<BoundingBox> MeshRenderer::computeBounds() const {
+        std::optional<BoundingBox> result;
+        for (const auto* model : {&baseCommonModel_, &ourCommonModel_, &theirCommonModel_, &ourAddsModel_,
+                                  &ourRemovesModel_, &theirAddsModel_, &theirRemovesModel_}) {
+            if (model->meshCount == 0) continue;
+            const auto box = GetModelBoundingBox(*model);
+            if (!result) {
+                result = box;
+            } else {
+                result->min = Vector3Min(result->min, box.min);
+                result->max = Vector3Max(result->max, box.max);
+            }
+        }
+        return result;
+    }
+
+    std::optional<BoundingBox> MeshRenderer::bounds() const { return bounds_; }
+
     void MeshRenderer::drawFullView() {
         if (!loaded_) return;
 
@@ -344,6 +363,7 @@ namespace Morf {
         theirAddsModel_ = {0};
         theirRemovesModel_ = {0};
 
+        bounds_.reset();
         loaded_ = false;
     }
 
