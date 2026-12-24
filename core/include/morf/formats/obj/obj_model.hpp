@@ -49,8 +49,13 @@ namespace Morf {
             void addTextureVertex(const VertexTexture& vt) { textureVertices.push_back(vt); }
             void addNormalVertex(const VertexNormal& vn) { normalVertices.push_back(vn); }
             void addFace(Face f) {
-                if (objects.empty()) objects.push_back({"default", {}});
-                objects.back().faces.push_back(std::move(f));
+                if (objects.empty()) {
+                    Object object{"default", {}};
+                    object.faces.push_back(std::move(f));
+                    objects.push_back(std::move(object));
+                } else {
+                    objects.back().faces.push_back(std::move(f));
+                }
             }
             void addObject(Object o) { objects.push_back(std::move(o)); }
     };
