@@ -69,7 +69,9 @@ namespace Morf {
         // Width perpendicular to the camera must not expand the depth interval.
         const double farPlane =
             maxDepth > 0.0 ? std::max(maxDepth * 1.25, kMinFar) : std::max(targetDist * 2.0, kDefaultFar);
-        const double nearPlane = minDepth > 0.0 ? minDepth * 0.5 : std::min(kDefaultNear, farPlane * 1e-3);
+        const double nearPlane = minDepth > 0.0
+                                     ? minDepth * 0.5
+                                     : std::max(std::min(kDefaultNear, farPlane * 1e-3), farPlane / kMaxDepthRatio);
         return {nearPlane, farPlane};
     }
 
