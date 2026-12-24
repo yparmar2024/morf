@@ -8,6 +8,7 @@
 #include <map>
 #include <set>
 #include <stdexcept>
+#include <utility>
 
 namespace Morf {
     namespace {
@@ -89,45 +90,45 @@ namespace Morf {
 
         std::size_t i = 0, j = 0;
         while (i < activeLeftAdds_.size() && j < activeRightAdds_.size()) {
-            const auto& leftFace = activeLeftAdds_[i];
-            const auto& rightFace = activeRightAdds_[j];
+            auto& leftFace = activeLeftAdds_[i];
+            auto& rightFace = activeRightAdds_[j];
 
             if (isLess(leftFace, leftVertices_, rightFace, rightVertices_)) {
-                remainingLeftAdds.push_back(leftFace);
+                remainingLeftAdds.push_back(std::move(leftFace));
                 i++;
             } else if (isLess(rightFace, rightVertices_, leftFace, leftVertices_)) {
-                remainingRightAdds.push_back(rightFace);
+                remainingRightAdds.push_back(std::move(rightFace));
                 j++;
             } else {
-                inactiveLeftIndices_.push_back(leftFace);
+                inactiveLeftIndices_.push_back(std::move(leftFace));
                 i++;
                 j++;
             }
         }
-        while (i < activeLeftAdds_.size()) remainingLeftAdds.push_back(activeLeftAdds_[i++]);
-        while (j < activeRightAdds_.size()) remainingRightAdds.push_back(activeRightAdds_[j++]);
+        while (i < activeLeftAdds_.size()) remainingLeftAdds.push_back(std::move(activeLeftAdds_[i++]));
+        while (j < activeRightAdds_.size()) remainingRightAdds.push_back(std::move(activeRightAdds_[j++]));
 
         std::vector<std::vector<std::size_t>> remainingLeftRemoves;
         std::vector<std::vector<std::size_t>> remainingRightRemoves;
 
         i = 0, j = 0;
         while (i < activeLeftRemoves_.size() && j < activeRightRemoves_.size()) {
-            const auto& leftFace = activeLeftRemoves_[i];
-            const auto& rightFace = activeRightRemoves_[j];
+            auto& leftFace = activeLeftRemoves_[i];
+            auto& rightFace = activeRightRemoves_[j];
 
             if (isLess(leftFace, baseVertices_, rightFace, baseVertices_)) {
-                remainingLeftRemoves.push_back(leftFace);
+                remainingLeftRemoves.push_back(std::move(leftFace));
                 i++;
             } else if (isLess(rightFace, baseVertices_, leftFace, baseVertices_)) {
-                remainingRightRemoves.push_back(rightFace);
+                remainingRightRemoves.push_back(std::move(rightFace));
                 j++;
             } else {
                 i++;
                 j++;
             }
         }
-        while (i < activeLeftRemoves_.size()) remainingLeftRemoves.push_back(activeLeftRemoves_[i++]);
-        while (j < activeRightRemoves_.size()) remainingRightRemoves.push_back(activeRightRemoves_[j++]);
+        while (i < activeLeftRemoves_.size()) remainingLeftRemoves.push_back(std::move(activeLeftRemoves_[i++]));
+        while (j < activeRightRemoves_.size()) remainingRightRemoves.push_back(std::move(activeRightRemoves_[j++]));
 
         // Merge conflicts only occur between the following:
         // - left adds to right adds
@@ -174,21 +175,21 @@ namespace Morf {
 
         for (std::size_t i = 0; i < remainingLeftAdds.size(); ++i) {
             if (leftAddCollides[i])
-                activeLeftAdds_.push_back(remainingLeftAdds[i]);
+                activeLeftAdds_.push_back(std::move(remainingLeftAdds[i]));
             else
-                inactiveLeftIndices_.push_back(remainingLeftAdds[i]);
+                inactiveLeftIndices_.push_back(std::move(remainingLeftAdds[i]));
         }
         for (std::size_t i = 0; i < remainingRightAdds.size(); ++i) {
             if (rightAddCollides[i])
-                activeRightAdds_.push_back(remainingRightAdds[i]);
+                activeRightAdds_.push_back(std::move(remainingRightAdds[i]));
             else
-                inactiveRightIndices_.push_back(remainingRightAdds[i]);
+                inactiveRightIndices_.push_back(std::move(remainingRightAdds[i]));
         }
         for (std::size_t i = 0; i < remainingLeftRemoves.size(); ++i) {
-            if (leftRemoveCollides[i]) activeLeftRemoves_.push_back(remainingLeftRemoves[i]);
+            if (leftRemoveCollides[i]) activeLeftRemoves_.push_back(std::move(remainingLeftRemoves[i]));
         }
         for (std::size_t i = 0; i < remainingRightRemoves.size(); ++i) {
-            if (rightRemoveCollides[i]) activeRightRemoves_.push_back(remainingRightRemoves[i]);
+            if (rightRemoveCollides[i]) activeRightRemoves_.push_back(std::move(remainingRightRemoves[i]));
         }
 
         const int total = getTotalConflicts();
@@ -215,7 +216,7 @@ namespace Morf {
         int idx = selected_;
 
         if (idx < activeLeftAdds_.size()) {
-            inactiveLeftIndices_.push_back(activeLeftAdds_[idx]);
+            inactiveLeftIndices_.push_back(std::move(activeLeftAdds_[idx]));
             activeLeftAdds_.erase(activeLeftAdds_.begin() + idx);
         } else if ((idx -= activeLeftAdds_.size()) < activeLeftRemoves_.size()) {
             activeLeftRemoves_.erase(activeLeftRemoves_.begin() + idx);
@@ -223,7 +224,7 @@ namespace Morf {
             activeRightAdds_.erase(activeRightAdds_.begin() + idx);
         } else {
             idx -= activeRightAdds_.size();
-            inactiveBaseIndices_.push_back(activeRightRemoves_[idx]);
+            inactiveBaseIndices_.push_back(std::move(activeRightRemoves_[idx]));
             activeRightRemoves_.erase(activeRightRemoves_.begin() + idx);
         }
         if (getTotalConflicts() > 0 && selected_ >= getTotalConflicts()) selected_ = getTotalConflicts() - 1;
@@ -236,10 +237,10 @@ namespace Morf {
         if (idx < activeLeftAdds_.size()) {
             activeLeftAdds_.erase(activeLeftAdds_.begin() + idx);
         } else if ((idx -= activeLeftAdds_.size()) < activeLeftRemoves_.size()) {
-            inactiveBaseIndices_.push_back(activeLeftRemoves_[idx]);
+            inactiveBaseIndices_.push_back(std::move(activeLeftRemoves_[idx]));
             activeLeftRemoves_.erase(activeLeftRemoves_.begin() + idx);
         } else if ((idx -= activeLeftRemoves_.size()) < activeRightAdds_.size()) {
-            inactiveRightIndices_.push_back(activeRightAdds_[idx]);
+            inactiveRightIndices_.push_back(std::move(activeRightAdds_[idx]));
             activeRightAdds_.erase(activeRightAdds_.begin() + idx);
         } else {
             idx -= activeRightAdds_.size();
@@ -258,18 +259,17 @@ namespace Morf {
         auto addFace = [&](const std::vector<std::size_t>& faceIndices,
                            const std::vector<std::array<float, 3>>& sourceVertices) {
             std::vector<std::size_t> newFaceIndices;
+            newFaceIndices.reserve(faceIndices.size());
             for (std::size_t vIdx : faceIndices) {
                 const auto& pt = sourceVertices[vIdx];
 
-                if (vertexMap.find(pt) == vertexMap.end()) {
-                    vertexMap[pt] = mergedVertices.size();
-                    mergedVertices.push_back(pt);
-                }
-                newFaceIndices.push_back(vertexMap[pt]);
+                const auto [it, inserted] = vertexMap.try_emplace(pt, mergedVertices.size());
+                if (inserted) mergedVertices.push_back(pt);
+                newFaceIndices.push_back(it->second);
             }
 
             if (uniqueFaces.insert(newFaceIndices).second) {
-                mergedIndices.push_back(newFaceIndices);
+                mergedIndices.push_back(std::move(newFaceIndices));
             }
         };
 
@@ -277,6 +277,6 @@ namespace Morf {
         for (const auto& f : inactiveLeftIndices_) addFace(f, leftVertices_);
         for (const auto& f : inactiveRightIndices_) addFace(f, rightVertices_);
 
-        return {mergedVertices, mergedIndices};
+        return {std::move(mergedVertices), std::move(mergedIndices)};
     }
 } // namespace Morf
