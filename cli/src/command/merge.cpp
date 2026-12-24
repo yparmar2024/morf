@@ -63,9 +63,9 @@ namespace Morf {
         DeltaSources ourSources, theirSources;
         const std::array<const DeltaSources*, 2> tracked = {trackSources ? &ourSources : nullptr,
                                                             trackSources ? &theirSources : nullptr};
-        const auto [ourDelta, theirDelta] = MeshDiff::computeMergeDeltas(
-            baseModel, ourModel, theirModel, trackSources ? &ourSources : nullptr,
-            trackSources ? &theirSources : nullptr);
+        const auto [ourDelta, theirDelta] =
+            MeshDiff::computeMergeDeltas(baseModel, ourModel, theirModel, trackSources ? &ourSources : nullptr,
+                                         trackSources ? &theirSources : nullptr);
         std::optional<MaterialPreview> preview;
         if (library) preview.emplace(*library, names, tracked, std::cerr);
 
