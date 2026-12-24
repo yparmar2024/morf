@@ -1,4 +1,5 @@
 #include "morf/compare/mesh_diff.hpp"
+#include "morf/formats/obj/obj_io.hpp"
 #include "morf/merge/comparison_session.hpp"
 #include "test_support.hpp"
 
@@ -183,4 +184,243 @@ TEST_CASE("Session validates null sources and invalid face indices", "[merge]") 
     SECTION("null faces") { faces[0] = nullptr; }
     SECTION("invalid vertex reference") { faces[1] = &bad; }
     REQUIRE_THROWS(ComparisonSession(vertices, faces, "merge"));
+}
+
+namespace {
+    PolygonMesh parseMesh(const std::string& contents) {
+        Workspace work;
+        return ObjIO::convert(ObjIO::parse(work.write("source.obj", contents).string()));
+    }
+
+    std::string savedMerge(const MergeCase& merge) {
+        Workspace work;
+        const auto output = work.path("merged.obj");
+        const auto mesh = ObjIO::merge(merge.session, merge.base, merge.ours, merge.theirs);
+        ObjIO::write(output.string(), mesh);
+        const auto restored = ObjIO::convert(ObjIO::parse(output.string()));
+        REQUIRE(restored.getAnnotations() == mesh.getAnnotations());
+        REQUIRE(restored.getVertices() == mesh.getVertices());
+        REQUIRE(restored.getFaces() == mesh.getFaces());
+        return read(output);
+    }
+
+    const std::string points = "v 0 0 0\nv 1 0 0\nv 0 1 0\n";
+} // namespace
+
+TEST_CASE("Metadata-only edits use the changed side and preserve empty declarations", "[obj][merge]") {
+    const auto base = parseMesh("# before\no original\n" + points + "g old\nf 1 2 3\n");
+    const std::string edited = "# after\no empty\no new name\n" + points + "g left right\nf 1 2 3\n";
+    const auto changed = parseMesh(edited);
+    const auto delta = MeshDiff::computeDelta(base, changed);
+    REQUIRE(delta.added.empty());
+    REQUIRE(delta.removed.empty());
+    REQUIRE(savedMerge(MergeCase(base, base, changed)) == edited);
+    REQUIRE(savedMerge(MergeCase(base, changed, base)) == edited);
+}
+
+TEST_CASE("Simultaneous edits keep both names, memberships and distinct comments", "[obj][merge]") {
+    MergeCase merge(parseMesh("# license\n" + points + "o base\ng common\nf 1 2 3\n"),
+                    parseMesh("# license\n# local\n" + points + "o ours\ng common red\nf 2 3 1\n"),
+                    parseMesh("# license\n# incoming\nv 1 0 0\nv 0 1 0\nv 0 0 0\no theirs\ng common blue\nf 3 1 2\n"));
+    REQUIRE(merge.session.isResolved());
+    const auto saved = savedMerge(merge);
+    REQUIRE(saved == "# license\n# local\n# incoming\n" + points +
+                         "o ours\n# morf: alternate object (theirs): theirs\ng common red blue\nf 2 3 1\n");
+    REQUIRE(savedMerge(merge) == saved);
+}
+
+TEST_CASE("Independent metadata edits keep duplicate polygons and group resets", "[obj][merge]") {
+    MergeCase merge(parseMesh(points + "o base\ng old\nf 1 2 3\ng\nf 1 2 3\n"),
+                    parseMesh(points + "o edited\ng old\nf 1 2 3\ng\nf 1 2 3\n"),
+                    parseMesh(points + "o base\ng new\nf 1 2 3\ng\nf 1 2 3\n"));
+    REQUIRE(savedMerge(merge) == points + "o edited\ng new\nf 1 2 3\ng\nf 1 2 3\n");
+}
+
+TEST_CASE("Incoming replacement stays between neighboring objects with its comments", "[obj][merge]") {
+    const auto prefix = points + "v 3 0 0\nv 4 0 0\nv 3 1 0\n";
+    const std::string begin = "o first\nf 1 2 3\n# middle\no middle\nf 4 5 6\n# last\no last\nf 1 3 2\n";
+    const auto base = parseMesh(prefix + begin);
+    MergeCase merge(base, base, parseMesh(points + "v 5 0 0\nv 6 0 0\nv 5 1 0\n" + begin));
+    REQUIRE(savedMerge(merge) == points + "v 5 0 0\nv 6 0 0\nv 5 1 0\n" + begin);
+}
+
+TEST_CASE("Only accepted geometry activates its object and groups", "[obj][merge]") {
+    bool chooseOurs = GENERATE(true, false);
+    const std::string ours = points + "o ours\ng a\nf 1 2 3\n";
+    const std::string theirs = "v 0 0 0\nv 1 0 0\nv 0 2 0\no theirs\ng b\nf 1 2 3\n";
+    MergeCase merge({}, parseMesh(ours), parseMesh(theirs));
+    REQUIRE_THROWS(ObjIO::merge(merge.session, merge.base, merge.ours, merge.theirs));
+    while (!merge.session.isResolved()) {
+        if (chooseOurs)
+            merge.session.acceptOurs();
+        else
+            merge.session.acceptTheirs();
+    }
+    REQUIRE(savedMerge(merge) == (chooseOurs ? ours : theirs));
+}
+
+TEST_CASE("Header and vertex comments stay on opposite sides of a leading object", "[obj][merge]") {
+    const std::string prefix = "# heading\no cube\n# vertices\n";
+    const auto ours = parseMesh(prefix + points + "f 1 2 3\n");
+    const auto edited = prefix + "v 0 0 0\nv 1 0 0\nv 0 2 0\nf 1 2 3\n";
+    MergeCase merge(ours, ours, parseMesh(edited));
+    REQUIRE(savedMerge(merge) == edited);
+}
+
+TEST_CASE("Independent additions retain source sections and remap vertex indices", "[obj][merge]") {
+    const std::string extra = "v 8 0 0\nv 9 0 0\nv 8 1 0\n";
+    MergeCase merge({}, parseMesh(points + "o local\ng red\nf 1 2 3\n"),
+                    parseMesh(extra + "o incoming\ng blue\nf 3 1 2\n"));
+    REQUIRE(savedMerge(merge) == points + extra + "o local\ng red\nf 1 2 3\no incoming\ng blue\nf 6 4 5\n");
+}
+
+TEST_CASE("A replacement inherits the shared faces' resolution for the same object and groups", "[obj][merge]") {
+    const std::string faces = "f 1 2 4\nf 1 2 3\n";
+    auto side = [&](std::string name, int z) {
+        return parseMesh("o " + name + "\n" + points + "v 0 0 " + std::to_string(z) + "\ng common " + name + "\n" +
+                         faces);
+    };
+    MergeCase merge(side("base", 1), side("ours", 2), side("theirs", 3));
+    while (!merge.session.isResolved()) merge.session.acceptTheirs();
+    REQUIRE(savedMerge(merge) ==
+            "o ours\n# morf: alternate object (theirs): theirs\n" + points + "v 0 0 3\ng common ours theirs\n" + faces);
+}
+
+namespace {
+    struct TrackedMergeCase {
+            PolygonMesh base, ours, theirs;
+            DeltaSources leftSources, rightSources;
+            Delta left, right;
+            ComparisonSession session;
+
+            TrackedMergeCase(PolygonMesh b, PolygonMesh o, PolygonMesh t)
+                : base(std::move(b)), ours(std::move(o)), theirs(std::move(t)),
+                  left(MeshDiff::computeDelta(base, ours, &leftSources)),
+                  right(MeshDiff::computeDelta(base, theirs, &rightSources)),
+                  session({&base.getVertices(), &ours.getVertices(), &theirs.getVertices()},
+                          {&left.common, &left.added, &left.removed, &right.common, &right.added, &right.removed},
+                          "merge", {&leftSources, &rightSources}) {}
+            TrackedMergeCase(const TrackedMergeCase&) = delete;
+            TrackedMergeCase& operator=(const TrackedMergeCase&) = delete;
+    };
+
+    std::string savedMerge(const TrackedMergeCase& merge) {
+        Workspace work;
+        const auto output = work.path("merged.obj");
+        const auto mesh = ObjIO::merge(merge.session, merge.base, merge.ours, merge.theirs,
+                                       {&merge.leftSources, &merge.rightSources});
+        ObjIO::write(output.string(), mesh);
+        const auto restored = ObjIO::convert(ObjIO::parse(output.string()));
+        REQUIRE(restored.getAnnotations() == mesh.getAnnotations());
+        REQUIRE(restored.getVertices() == mesh.getVertices());
+        REQUIRE(restored.getFaces() == mesh.getFaces());
+        return read(output);
+    }
+} // namespace
+
+TEST_CASE("Tracked merge preserves group provenance when only the second coincident face is kept", "[obj][merge]") {
+    const bool onOurs = GENERATE(true, false);
+    const std::string duplicate = points + points + "g first\nf 1 2 3\ng second\nf 4 5 6\n";
+    const std::string overlapping = "v 0 0 0\nv 1 0 0\nv 0 2 0\ng other\nf 1 2 3\n";
+    TrackedMergeCase merge({}, parseMesh(onOurs ? duplicate : overlapping),
+                           parseMesh(onOurs ? overlapping : duplicate));
+    REQUIRE(merge.session.getTotalConflicts() == 3);
+    if (onOurs) {
+        merge.session.acceptTheirs(); // reject first
+        merge.session.acceptOurs();   // keep second
+        merge.session.acceptOurs();   // reject theirs
+        REQUIRE(merge.session.isResolved());
+        REQUIRE(merge.session.getOurBaseFaces().sources == std::vector<std::size_t>{1});
+        REQUIRE(merge.session.getTheirBaseFaces().sources.empty());
+    } else {
+        merge.session.acceptTheirs(); // reject ours
+        merge.session.acceptOurs();   // reject first
+        merge.session.acceptTheirs(); // keep second
+        REQUIRE(merge.session.isResolved());
+        REQUIRE(merge.session.getOurBaseFaces().sources.empty());
+        REQUIRE(merge.session.getTheirBaseFaces().sources == std::vector<std::size_t>{1});
+    }
+    REQUIRE(savedMerge(merge) == points + "g second\nf 1 2 3\n");
+}
+
+TEST_CASE("Tracked merge preserves cross-side metadata correspondence for coincident and matched faces",
+          "[obj][merge]") {
+    SECTION("independent metadata edits on duplicate polygons") {
+        TrackedMergeCase merge(parseMesh(points + "o base\ng first\nf 1 2 3\ng second\nf 1 2 3\n"),
+                               parseMesh(points + "o edited\ng first\nf 1 2 3\ng second\nf 1 2 3\n"),
+                               parseMesh(points + "o base\ng first\nf 1 2 3\ng updated\nf 1 2 3\n"));
+        REQUIRE(merge.session.isResolved());
+        REQUIRE(savedMerge(merge) == points + "o edited\ng first\nf 1 2 3\ng updated\nf 1 2 3\n");
+    }
+
+    SECTION("identical additions matched across sides keep combined metadata") {
+        TrackedMergeCase merge({}, parseMesh(points + "o ours\ng common red\nf 1 2 3\n"),
+                               parseMesh(points + "o theirs\ng common blue\nf 1 2 3\n"));
+        REQUIRE(merge.session.isResolved());
+        REQUIRE(merge.session.getOurBaseFaces().sources == std::vector<std::size_t>{0});
+        REQUIRE(savedMerge(merge) ==
+                points + "o ours\n# morf: alternate object (theirs): theirs\ng common red blue\nf 1 2 3\n");
+    }
+}
+
+TEST_CASE("Tracked merge rejects out-of-range or incomplete source vectors", "[obj][merge]") {
+    const auto base = parseMesh(points + "o base\nf 1 2 3\n");
+    const auto ours = parseMesh(points + "o ours\nf 1 2 3\n");
+    const auto theirs = parseMesh(points + "o theirs\nf 1 2 3\n");
+    const std::vector<std::vector<std::size_t>> face{{0, 1, 2}};
+    const std::vector<std::vector<std::size_t>> empty;
+    const std::array<const std::vector<std::array<float, 3>>*, 3> vertices{&base.getVertices(), &ours.getVertices(),
+                                                                           &theirs.getVertices()};
+    const std::array<const std::vector<std::vector<std::size_t>>*, 6> faces{&face, &empty, &empty,
+                                                                            &face, &empty, &empty};
+    DeltaSources bad, valid;
+    valid.commonBase = {0};
+    bad.commonBase = {99};
+    ComparisonSession session(vertices, faces, "merge", {&bad, &valid});
+    REQUIRE_THROWS(ObjIO::merge(session, base, ours, theirs));
+}
+
+TEST_CASE("Tracked merge keeps exact second base occurrence when first is removed", "[obj][merge]") {
+    const bool oursReplaces = GENERATE(true, false);
+    const std::string baseText = points + "g first\nf 1 2 3\ng second\nf 1 2 3\n";
+    const std::string replacerText = "v 0 0 0\nv 1 0 0\nv 0 2 0\ng replacer\nf 1 2 3\n";
+    const std::string retainedText =
+        points + "v 0 3 0\ng first\nf 1 2 3\ng second_renamed\nf 1 2 3\ng extra\nf 1 2 4\n";
+    TrackedMergeCase merge(parseMesh(baseText), parseMesh(oursReplaces ? replacerText : retainedText),
+                           parseMesh(oursReplaces ? retainedText : replacerText));
+    REQUIRE(merge.session.getTotalConflicts() == 4);
+    if (oursReplaces) {
+        merge.session.acceptTheirs(); // reject ours replacement
+        merge.session.acceptOurs();   // remove A (base 0)
+        merge.session.acceptTheirs(); // keep B (base 1)
+        merge.session.acceptOurs();   // reject theirs extra addition
+    } else {
+        merge.session.acceptTheirs(); // reject ours extra addition
+        merge.session.acceptOurs();   // reject theirs replacement
+        merge.session.acceptTheirs(); // remove A (base 0)
+        merge.session.acceptOurs();   // keep B (base 1)
+    }
+    REQUIRE(merge.session.isResolved());
+    REQUIRE(merge.session.getCommonBaseFaces().sources == std::vector<std::size_t>{1});
+    REQUIRE(savedMerge(merge) == points + "g second_renamed\nf 1 2 3\n");
+}
+
+TEST_CASE("OBJ merge validates optional source correspondence pointers", "[obj][merge]") {
+    const auto base = parseMesh(points + "o base\nf 1 2 3\n");
+    const auto ours = parseMesh(points + "o ours\nf 1 2 3\n");
+    const auto theirs = parseMesh(points + "o theirs\nf 1 2 3\n");
+    const std::vector<std::vector<std::size_t>> face{{0, 1, 2}};
+    const std::vector<std::vector<std::size_t>> empty;
+    const std::array<const std::vector<std::array<float, 3>>*, 3> vertices{&base.getVertices(), &ours.getVertices(),
+                                                                           &theirs.getVertices()};
+    const std::array<const std::vector<std::vector<std::size_t>>*, 6> faces{&face, &empty, &empty,
+                                                                            &face, &empty, &empty};
+    DeltaSources leftSources, rightSources;
+    leftSources.commonBase = {0};
+    leftSources.commonTarget = {0};
+    rightSources.commonBase = {0};
+    rightSources.commonTarget = {0};
+    ComparisonSession untracked(vertices, faces, "merge");
+    REQUIRE_THROWS(ObjIO::merge(untracked, base, ours, theirs, {&leftSources, nullptr}));
+    REQUIRE_THROWS(ObjIO::merge(untracked, base, ours, theirs, {&leftSources, &rightSources}));
 }

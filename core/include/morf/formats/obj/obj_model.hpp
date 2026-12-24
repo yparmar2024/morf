@@ -2,6 +2,8 @@
  * Model for .obj file format
  */
 #pragma once
+#include "morf/geometry/mesh_annotation.hpp"
+
 #include <string>
 #include <utility>
 #include <vector>
@@ -34,17 +36,23 @@ namespace Morf {
 
     class ObjModel {
         private:
+            std::vector<MeshAnnotation> annotations;
+            std::size_t faceCount = 0;
             std::vector<Vertex> vertices;
             std::vector<VertexTexture> textureVertices;
             std::vector<VertexNormal> normalVertices;
             std::vector<Object> objects;
 
         public:
+            const std::vector<MeshAnnotation>& getAnnotations() const { return annotations; }
             const std::vector<Vertex>& getVertices() const { return vertices; }
             const std::vector<VertexTexture>& getTextureVertices() const { return textureVertices; }
             const std::vector<VertexNormal>& getNormalVertices() const { return normalVertices; }
             const std::vector<Object>& getObjects() const { return objects; }
 
+            void annotate(MeshAnnotation::Kind kind, std::string text) {
+                annotations.push_back({kind, std::move(text), vertices.size(), faceCount});
+            }
             void addVertex(const Vertex& v) { vertices.push_back(v); }
             void addTextureVertex(const VertexTexture& vt) { textureVertices.push_back(vt); }
             void addNormalVertex(const VertexNormal& vn) { normalVertices.push_back(vn); }
@@ -56,7 +64,17 @@ namespace Morf {
                 } else {
                     objects.back().faces.push_back(std::move(f));
                 }
+                ++faceCount;
             }
-            void addObject(Object o) { objects.push_back(std::move(o)); }
+            void addObject(Object o) {
+                objects.push_back(std::move(o));
+                try {
+                    annotate(MeshAnnotation::Kind::Object, objects.back().name);
+                } catch (...) {
+                    objects.pop_back();
+                    throw;
+                }
+                faceCount += objects.back().faces.size();
+            }
     };
 } // namespace Morf

@@ -47,6 +47,23 @@ namespace Morf {
             return token;
         }
 
+        // Records reference the number of vertices and faces already read. Replay
+        // vertices first within each gap so every emitted face has valid indices.
+        template <class VertexFn, class FaceFn, class AnnotationFn>
+        void replay(const std::vector<MeshAnnotation>& annotations, std::size_t vertexCount, std::size_t faceCount,
+                    VertexFn vertex, FaceFn face, AnnotationFn annotation) {
+            std::size_t v = 0, f = 0;
+            auto advance = [&](std::size_t vertices, std::size_t faces) {
+                while (v < vertices) vertex(v++);
+                while (f < faces) face(f++);
+            };
+            for (const auto& record : annotations) {
+                advance(record.vertexCount, record.faceCount);
+                annotation(record);
+            }
+            advance(vertexCount, faceCount);
+        }
+
         bool parseIndex(std::string_view part, int& index) {
             // stoi accepts a leading '+', whereas from_chars only accepts a leading '-'.
             if (part.front() == '+') {
@@ -77,7 +94,10 @@ namespace Morf {
         while (file.readLine(line)) {
             ++lineNumber;
             // Inline comments must not be parsed as coordinates or face references.
-            line = line.substr(0, line.find('#'));
+            if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+            const auto marker = line.find('#');
+            const auto comment = marker == std::string_view::npos ? std::string_view{} : line.substr(marker);
+            line = line.substr(0, marker);
             const auto invalidRecord = [&]() {
                 return std::runtime_error("Invalid OBJ record in '" + filePath + "' at line " +
                                           std::to_string(lineNumber) + ".");
@@ -193,14 +213,23 @@ namespace Morf {
                 const auto end = line.find_last_not_of(" \t\r\n\f\v");
                 activeMaterial =
                     start == std::string_view::npos ? std::string{} : std::string(line.substr(start, end - start + 1));
-            } else if (faceMaterials && keyword == "mtllib") {
-                // The explicit preview library supersedes authored references.
-                continue;
             } else if (keyword == "o") {
-                model.addObject({std::string(takeToken(line, whitespace)), {}});
-            } else if (!keyword.empty()) {
+                const auto first = line.find_first_not_of(" \t\r");
+                auto name = first == std::string_view::npos
+                                ? std::string{}
+                                : std::string(line.substr(first, line.find_last_not_of(" \t\r") - first + 1));
+                model.addObject({std::move(name), {}});
+            } else if (keyword == "g") {
+                std::string groups;
+                for (auto token = takeToken(line, whitespace); !token.empty(); token = takeToken(line, whitespace)) {
+                    if (!groups.empty()) groups += ' ';
+                    groups += token;
+                }
+                model.annotate(MeshAnnotation::Kind::Groups, std::move(groups));
+            } else if (!keyword.empty() && !(faceMaterials && keyword == "mtllib")) {
                 unknownKeywords[std::string(keyword)]++;
             }
+            if (!comment.empty()) model.annotate(MeshAnnotation::Kind::Comment, std::string(comment));
         }
 
         if (!unknownKeywords.empty()) {
@@ -225,15 +254,25 @@ namespace Morf {
         for (const auto& object : model.getObjects()) faceCount += object.faces.size();
         genericModel.reserve(model.getVertices().size(), faceCount);
 
-        for (const auto& v : model.getVertices()) genericModel.addVertex({v.x, v.y, v.z});
-        for (const auto& o : model.getObjects()) {
-            for (const auto& f : o.faces) {
+        std::size_t object = 0, localFace = 0;
+        replay(
+            model.getAnnotations(), model.getVertices().size(), faceCount,
+            [&](std::size_t i) {
+                const auto& v = model.getVertices()[i];
+                genericModel.addVertex({v.x, v.y, v.z});
+            },
+            [&](std::size_t) {
+                while (localFace == model.getObjects()[object].faces.size()) {
+                    ++object;
+                    localFace = 0;
+                }
+                const auto& face = model.getObjects()[object].faces[localFace++];
                 std::vector<std::size_t> indices;
-                indices.reserve(f.vertexData.size());
-                for (const auto& corner : f.vertexData) indices.push_back(corner.vIdx);
+                indices.reserve(face.vertexData.size());
+                for (const auto& corner : face.vertexData) indices.push_back(corner.vIdx);
                 genericModel.addFace(std::move(indices));
-            }
-        }
+            },
+            [&](const MeshAnnotation& record) { genericModel.annotate(record.kind, record.text); });
         return genericModel;
     }
 
@@ -245,16 +284,24 @@ namespace Morf {
         if (!file.is_open()) throw std::runtime_error("Failed to open temporary output for '" + filePath + "'.");
         file << std::setprecision(std::numeric_limits<float>::max_digits10);
 
-        for (const auto& v : model.getVertices()) {
-            file << "v " << v[0] << " " << v[1] << " " << v[2] << "\n";
-        }
-        for (const auto& f : model.getFaces()) {
-            file << "f";
-            for (std::size_t idx : f) {
-                file << " " << (idx + 1);
-            }
-            file << "\n";
-        }
+        replay(
+            model.getAnnotations(), model.getVertices().size(), model.getFaces().size(),
+            [&](std::size_t i) {
+                const auto& v = model.getVertices()[i];
+                file << "v " << v[0] << " " << v[1] << " " << v[2] << "\n";
+            },
+            [&](std::size_t i) {
+                file << "f";
+                for (std::size_t idx : model.getFaces()[i]) file << " " << (idx + 1);
+                file << "\n";
+            },
+            [&](const MeshAnnotation& record) {
+                if (record.kind != MeshAnnotation::Kind::Comment) {
+                    file << (record.kind == MeshAnnotation::Kind::Object ? 'o' : 'g');
+                    if (!record.text.empty()) file << ' ';
+                }
+                file << record.text << '\n';
+            });
         file.close();
         if (!file) throw std::runtime_error("Failed while writing '" + filePath + "'.");
         if (std::filesystem::exists(destination))

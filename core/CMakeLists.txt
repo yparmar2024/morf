@@ -3,6 +3,7 @@ add_library(morfCore STATIC
     src/formats/obj/material_preview.cpp
     src/formats/obj/mtl_preview.cpp
     src/formats/obj/obj_io.cpp
+    src/formats/obj/obj_merge.cpp
     src/geometry/aabb.cpp
     src/geometry/mesh.cpp
     src/merge/comparison_session.cpp

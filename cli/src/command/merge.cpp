@@ -59,11 +59,13 @@ namespace Morf {
         const auto [baseModel, ourModel, theirModel] =
             loadObjModels(std::array{baseFilePath, ourFilePath, theirFilePath},
                           {"Base model", "Our model", "Their model"}, faceNames);
+        const bool trackSources = library || !benchmark;
         DeltaSources ourSources, theirSources;
-        const std::array<const DeltaSources*, 2> tracked = {library ? &ourSources : nullptr,
-                                                            library ? &theirSources : nullptr};
+        const std::array<const DeltaSources*, 2> tracked = {trackSources ? &ourSources : nullptr,
+                                                            trackSources ? &theirSources : nullptr};
         const auto [ourDelta, theirDelta] = MeshDiff::computeMergeDeltas(
-            baseModel, ourModel, theirModel, library ? &ourSources : nullptr, library ? &theirSources : nullptr);
+            baseModel, ourModel, theirModel, trackSources ? &ourSources : nullptr,
+            trackSources ? &theirSources : nullptr);
         std::optional<MaterialPreview> preview;
         if (library) preview.emplace(*library, names, tracked, std::cerr);
 
@@ -80,13 +82,7 @@ namespace Morf {
             throw std::runtime_error("Merge canceled; no output was saved.");
 
         if (session.isResolved()) {
-            auto [mergedVertices, mergedFaces] = session.getMergedGeometry();
-
-            PolygonMesh model;
-            model.reserve(mergedVertices.size(), mergedFaces.size());
-            for (const auto& v : mergedVertices) model.addVertex(v);
-            for (auto& f : mergedFaces) model.addFace(std::move(f));
-
+            const auto model = ObjIO::merge(session, baseModel, ourModel, theirModel, tracked);
             checkPreviewOutput(mtlPath, outputPath);
             ObjIO::write(outputPath, model);
         } else {

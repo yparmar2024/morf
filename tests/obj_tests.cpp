@@ -103,3 +103,19 @@ TEST_CASE("OBJ extracts geometry from a multi-material document", "[obj]") {
     REQUIRE(mesh.getFaces() == std::vector<std::vector<std::size_t>>{{0, 1, 2}, {3, 4, 5}});
     // Material assignments will be checked when keyword preservation is implemented.
 }
+
+TEST_CASE("OBJ preserves empty objects, comments, multi-group membership and group resets", "[obj]") {
+    Workspace work;
+    const auto file = work.write("layout.obj", "# title\r\no empty object\r\no left panel  # left\r\n"
+                                               "v 0 0 0\nv 1 0 0 # edge\nv 0 1 0\nv 1 1 0\n"
+                                               "g panel   selected\nf 1 2 3 # first\ng\nf 2 4 3\n# end");
+    std::ostringstream diagnostics;
+    const auto mesh = ObjIO::convert(ObjIO::parse(file.string(), diagnostics));
+    REQUIRE(diagnostics.str().empty());
+    ObjIO::write(file.string(), mesh);
+    REQUIRE(read(file) == "# title\no empty object\no left panel\n# left\nv 0 0 0\nv 1 0 0\n# edge\nv 0 1 0\nv 1 1 0\n"
+                          "g panel selected\nf 1 2 3\n# first\ng\nf 2 4 3\n# end\n");
+    const auto restored = ObjIO::convert(ObjIO::parse(file.string()));
+    REQUIRE(restored.getAnnotations() == mesh.getAnnotations());
+    REQUIRE(restored.getFaces() == mesh.getFaces());
+}
