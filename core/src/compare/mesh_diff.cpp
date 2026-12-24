@@ -7,8 +7,8 @@
 #include <vector>
 
 namespace Morf {
-    Delta MeshDiff::computeDelta(const PolygonMesh& base, const PolygonMesh& target, DeltaSources* sources) {
-        ScopedPhase phase("Compare models");
+    static Delta compareWithBase(const PolygonMesh& base, std::vector<CanonicalFace> baseCanon,
+                                 const PolygonMesh& target, DeltaSources* sources) {
         const auto isLess = [&](const std::vector<std::size_t>& baseFace,
                                 const std::vector<std::array<float, 3>>& baseVertices,
                                 const std::vector<std::size_t>& targetFace,
@@ -23,7 +23,6 @@ namespace Morf {
         };
 
         Delta delta;
-        auto baseCanon = base.getCanonicalFaces();
         auto targetCanon = target.getCanonicalFaces();
         if (sources) *sources = {};
         const auto& bVerts = base.getVertices();
@@ -62,5 +61,26 @@ namespace Morf {
         }
 
         return delta;
+    }
+    Delta MeshDiff::computeDelta(const PolygonMesh& base, const PolygonMesh& target, DeltaSources* sources) {
+        ScopedPhase phase("Compare models");
+        return compareWithBase(base, base.getCanonicalFaces(), target, sources);
+    }
+
+    std::pair<Delta, Delta> MeshDiff::computeMergeDeltas(const PolygonMesh& base, const PolygonMesh& ours,
+                                                         const PolygonMesh& theirs, DeltaSources* ourSources,
+                                                         DeltaSources* theirSources) {
+        std::vector<CanonicalFace> baseCanon;
+        std::pair<Delta, Delta> deltas;
+        {
+            ScopedPhase phase("Compare models");
+            baseCanon = base.getCanonicalFaces();
+            deltas.first = compareWithBase(base, baseCanon, ours, ourSources);
+        }
+        {
+            ScopedPhase phase("Compare models");
+            deltas.second = compareWithBase(base, std::move(baseCanon), theirs, theirSources);
+        }
+        return deltas;
     }
 } // namespace Morf

@@ -7,6 +7,7 @@
 #include <map>
 #include <set>
 #include <stdexcept>
+#include <utility>
 
 namespace Morf {
     namespace {
@@ -293,18 +294,17 @@ namespace Morf {
         auto addFace = [&](const std::vector<std::size_t>& faceIndices,
                            const std::vector<std::array<float, 3>>& sourceVertices) {
             std::vector<std::size_t> newFaceIndices;
+            newFaceIndices.reserve(faceIndices.size());
             for (std::size_t vIdx : faceIndices) {
                 const auto& pt = sourceVertices[vIdx];
 
-                if (vertexMap.find(pt) == vertexMap.end()) {
-                    vertexMap[pt] = mergedVertices.size();
-                    mergedVertices.push_back(pt);
-                }
-                newFaceIndices.push_back(vertexMap[pt]);
+                const auto [it, inserted] = vertexMap.try_emplace(pt, mergedVertices.size());
+                if (inserted) mergedVertices.push_back(pt);
+                newFaceIndices.push_back(it->second);
             }
 
             if (uniqueFaces.insert(newFaceIndices).second) {
-                mergedIndices.push_back(newFaceIndices);
+                mergedIndices.push_back(std::move(newFaceIndices));
             }
         };
 
@@ -312,6 +312,6 @@ namespace Morf {
         for (const auto& f : inactiveLeftIndices_.indices) addFace(f, leftVertices_);
         for (const auto& f : inactiveRightIndices_.indices) addFace(f, rightVertices_);
 
-        return {mergedVertices, mergedIndices};
+        return {std::move(mergedVertices), std::move(mergedIndices)};
     }
 } // namespace Morf

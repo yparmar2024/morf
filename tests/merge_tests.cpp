@@ -78,6 +78,30 @@ TEST_CASE("Overlapping alternatives can be resolved with either side", "[merge]"
     REQUIRE(faces.size() == 1);
 }
 
+TEST_CASE("Resolving a removal against an addition keeps the original faces reusable", "[merge]") {
+    const bool keepOurs = GENERATE(true, false);
+    auto extended = triangle();
+    extended.addVertex({1, 1, 0});
+    extended.addFace({2, 1, 3});
+    MergeCase merge(triangle(), keepOurs ? extended : PolygonMesh{}, keepOurs ? PolygonMesh{} : extended);
+    REQUIRE(merge.session.getTotalConflicts() == 2);
+    merge.session.autoMerge();
+    REQUIRE(merge.session.getTotalConflicts() == 2);
+    for (int i = 0; i < 2; ++i) {
+        if (keepOurs)
+            merge.session.acceptOurs();
+        else
+            merge.session.acceptTheirs();
+    }
+    REQUIRE(merge.session.isResolved());
+    const auto result = merge.session.getMergedGeometry();
+    REQUIRE(result.first == extended.getVertices());
+    REQUIRE(result.second == extended.getFaces());
+    REQUIRE(merge.session.getMergedGeometry() == result);
+    REQUIRE(merge.base.getFaces() == triangle().getFaces());
+    REQUIRE((keepOurs ? merge.ours : merge.theirs).getFaces() == extended.getFaces());
+}
+
 TEST_CASE("Conflict navigation wraps and automatic merging keeps selection valid", "[merge]") {
     auto ours = triangle(), theirs = triangle(.2f);
     const auto secondOurs = triangle(10);

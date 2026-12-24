@@ -4,6 +4,7 @@
 #pragma once
 #include <array>
 #include <cstddef>
+#include <utility>
 #include <vector>
 
 namespace Morf {
@@ -21,8 +22,13 @@ namespace Morf {
             const std::vector<std::array<float, 3>>& getVertices() const { return vertices; }
             const std::vector<std::vector<std::size_t>>& getFaces() const { return faces; }
 
+            void reserve(std::size_t vertexCount, std::size_t faceCount) {
+                vertices.reserve(vertexCount);
+                faces.reserve(faceCount);
+            }
+
             void addVertex(const std::array<float, 3>& v) { vertices.push_back(v); }
-            void addFace(const std::vector<std::size_t>& f) { faces.push_back(f); }
+            void addFace(std::vector<std::size_t> f) { faces.push_back(std::move(f)); }
 
             std::vector<CanonicalFace> getCanonicalFaces() const;
             std::vector<std::vector<std::size_t>> getCanonicalForm() const;

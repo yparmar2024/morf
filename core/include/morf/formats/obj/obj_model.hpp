@@ -3,6 +3,7 @@
  */
 #pragma once
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace Morf {
@@ -47,9 +48,10 @@ namespace Morf {
             void addVertex(const Vertex& v) { vertices.push_back(v); }
             void addTextureVertex(const VertexTexture& vt) { textureVertices.push_back(vt); }
             void addNormalVertex(const VertexNormal& vn) { normalVertices.push_back(vn); }
-            void addFace(const Face& f) {
-                objects.empty() ? objects.push_back({"default", {f}}) : objects.back().faces.push_back(f);
+            void addFace(Face f) {
+                if (objects.empty()) objects.push_back({"default", {}});
+                objects.back().faces.push_back(std::move(f));
             }
-            void addObject(const Object& o) { objects.push_back(o); }
+            void addObject(Object o) { objects.push_back(std::move(o)); }
     };
 } // namespace Morf

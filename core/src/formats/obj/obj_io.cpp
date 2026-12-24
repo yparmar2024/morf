@@ -20,6 +20,7 @@
 #include <string_view>
 #include <system_error>
 #include <unordered_map>
+#include <utility>
 
 namespace Morf {
     namespace {
@@ -82,34 +83,34 @@ namespace Morf {
                                           std::to_string(lineNumber) + ".");
             };
             const auto keyword = takeToken(line, whitespace);
-            ViewBuffer buffer(line);
-            std::istream ss(&buffer);
-
-            if (keyword.empty() || keyword[0] == '#') {
-                continue;
-            } else if (keyword == "v") {
-                float x, y, z;
-                if (!(ss >> x >> y >> z) || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))
-                    throw invalidRecord();
-                model.addVertex({x, y, z});
-            } else if (keyword == "vt") {
-                float u = 0.0f, v = 0.0f, w = 0.0f;
-                if (!(ss >> u)) throw invalidRecord();
-                ss >> std::ws;
-                if (!ss.eof()) {
-                    if (!(ss >> v)) throw invalidRecord();
+            if (keyword == "v" || keyword == "vt" || keyword == "vn") {
+                ViewBuffer buffer(line);
+                std::istream ss(&buffer);
+                if (keyword == "v") {
+                    float x, y, z;
+                    if (!(ss >> x >> y >> z) || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))
+                        throw invalidRecord();
+                    model.addVertex({x, y, z});
+                } else if (keyword == "vt") {
+                    float u = 0.0f, v = 0.0f, w = 0.0f;
+                    if (!(ss >> u)) throw invalidRecord();
                     ss >> std::ws;
-                    if (!ss.eof() && !(ss >> w)) throw invalidRecord();
+                    if (!ss.eof()) {
+                        if (!(ss >> v)) throw invalidRecord();
+                        ss >> std::ws;
+                        if (!ss.eof() && !(ss >> w)) throw invalidRecord();
+                    }
+                    if (!std::isfinite(u) || !std::isfinite(v) || !std::isfinite(w)) throw invalidRecord();
+                    model.addTextureVertex({u, v, w});
+                } else {
+                    float x, y, z;
+                    if (!(ss >> x >> y >> z) || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))
+                        throw invalidRecord();
+                    model.addNormalVertex({x, y, z});
                 }
-                if (!std::isfinite(u) || !std::isfinite(v) || !std::isfinite(w)) throw invalidRecord();
-                model.addTextureVertex({u, v, w});
-            } else if (keyword == "vn") {
-                float x, y, z;
-                if (!(ss >> x >> y >> z) || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))
-                    throw invalidRecord();
-                model.addNormalVertex({x, y, z});
             } else if (keyword == "f") {
                 Face face;
+                face.vertexData.reserve(4);
                 bool validFace = true;
                 for (auto token = takeToken(line, whitespace); !token.empty(); token = takeToken(line, whitespace)) {
                     VertexData vData;
@@ -183,20 +184,21 @@ namespace Morf {
                     if ((nx * nx + ny * ny + nz * nz) == 0) {
                         invalidArgs["degenerate (zero-area/collinear) faces"]++;
                     } else {
-                        model.addFace(face);
+                        model.addFace(std::move(face));
                         if (faceMaterials) faceMaterials->push_back(activeMaterial);
                     }
                 }
             } else if (faceMaterials && keyword == "usemtl") {
-                activeMaterial.clear();
-                std::getline(ss >> std::ws, activeMaterial);
-                activeMaterial.erase(activeMaterial.find_last_not_of(" \t\r\n\f\v") + 1);
+                const auto start = line.find_first_not_of(" \t\r\n\f\v");
+                const auto end = line.find_last_not_of(" \t\r\n\f\v");
+                activeMaterial =
+                    start == std::string_view::npos ? std::string{} : std::string(line.substr(start, end - start + 1));
             } else if (faceMaterials && keyword == "mtllib") {
                 // The explicit preview library supersedes authored references.
                 continue;
             } else if (keyword == "o") {
                 model.addObject({std::string(takeToken(line, whitespace)), {}});
-            } else {
+            } else if (!keyword.empty()) {
                 unknownKeywords[std::string(keyword)]++;
             }
         }
@@ -219,15 +221,17 @@ namespace Morf {
     PolygonMesh ObjIO::convert(const ObjModel& model) {
         ScopedPhase phase("Convert to generic model");
         PolygonMesh genericModel;
+        std::size_t faceCount = 0;
+        for (const auto& object : model.getObjects()) faceCount += object.faces.size();
+        genericModel.reserve(model.getVertices().size(), faceCount);
 
         for (const auto& v : model.getVertices()) genericModel.addVertex({v.x, v.y, v.z});
         for (const auto& o : model.getObjects()) {
             for (const auto& f : o.faces) {
-                std::vector<std::size_t> fData;
-                for (const auto& vData : f.vertexData) {
-                    fData.push_back(vData.vIdx);
-                }
-                genericModel.addFace(fData);
+                std::vector<std::size_t> indices;
+                indices.reserve(f.vertexData.size());
+                for (const auto& corner : f.vertexData) indices.push_back(corner.vIdx);
+                genericModel.addFace(std::move(indices));
             }
         }
         return genericModel;
