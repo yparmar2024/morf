@@ -242,6 +242,22 @@ namespace Morf {
         return model;
     }
 
+    std::optional<BoundingBox> MeshRenderer::bounds() const {
+        std::optional<BoundingBox> result;
+        for (const auto* model : {&baseCommonModel_, &ourCommonModel_, &theirCommonModel_, &ourAddsModel_,
+                                  &ourRemovesModel_, &theirAddsModel_, &theirRemovesModel_}) {
+            if (model->meshCount == 0) continue;
+            const auto box = GetModelBoundingBox(*model);
+            if (!result) {
+                result = box;
+            } else {
+                result->min = Vector3Min(result->min, box.min);
+                result->max = Vector3Max(result->max, box.max);
+            }
+        }
+        return result;
+    }
+
     void MeshRenderer::drawFullView() {
         if (!loaded_) return;
 
