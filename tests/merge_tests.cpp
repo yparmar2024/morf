@@ -436,3 +436,79 @@ TEST_CASE("A group rename survives on a replaced face in a later object", "[obj]
     REQUIRE(merge.session.isResolved());
     REQUIRE(savedMerge(merge) == doc(2, "renamed"));
 }
+
+TEST_CASE("One-triangle whole-section rename survives moved geometry replacement", "[obj][merge]") {
+    const bool renameOurs = GENERATE(true, false);
+    const std::string moved = "v 0 0 0\nv 1 0 0\nv 0 2 0\n";
+    auto doc = [](const std::string& name, const std::string& verts) {
+        return verts + "o " + name + "\ng " + name + "\nf 1 2 3\n";
+    };
+    const auto base = parseMesh(doc("original", points));
+    const auto renamer = parseMesh(doc("renamed", points));
+    const auto replacer = parseMesh(doc("original", moved));
+
+    SECTION("tracked merge") {
+        TrackedMergeCase merge(base, renameOurs ? renamer : replacer, renameOurs ? replacer : renamer);
+        while (!merge.session.isResolved()) {
+            if (renameOurs)
+                merge.session.acceptTheirs();
+            else
+                merge.session.acceptOurs();
+        }
+        REQUIRE(savedMerge(merge) == doc("renamed", moved));
+    }
+
+    SECTION("untracked identical-geometry fallback") {
+        MergeCase merge(base, renameOurs ? renamer : replacer, renameOurs ? replacer : renamer);
+        while (!merge.session.isResolved()) {
+            if (renameOurs)
+                merge.session.acceptTheirs();
+            else
+                merge.session.acceptOurs();
+        }
+        REQUIRE(savedMerge(merge) == doc("renamed", moved));
+    }
+}
+
+TEST_CASE("Whole-section rename inference skips ambiguous section layouts", "[obj][merge]") {
+    const std::string second = "v 4 0 0\nv 5 0 0\nv 4 1 0\n";
+    const std::string movedFirst = "v 0 0 0\nv 1 0 0\nv 0 2 0\n";
+    auto acceptTheirs = [](auto& merge) {
+        while (!merge.session.isResolved()) merge.session.acceptTheirs();
+    };
+
+    SECTION("duplicate object declaration names") {
+        const auto base = parseMesh(points + second + "o part\nf 1 2 3\no other\nf 4 5 6\no part\nf 1 3 2\n");
+        const auto ours = parseMesh(points + second + "o renamed\nf 1 2 3\no other\nf 4 5 6\no part\nf 1 3 2\n");
+        const auto theirs = parseMesh(movedFirst + second + "o part\nf 1 2 3\no other\nf 4 5 6\no part\nf 1 3 2\n");
+        TrackedMergeCase merge(base, ours, theirs);
+        acceptTheirs(merge);
+        const auto saved = savedMerge(merge);
+        REQUIRE(saved.find("o renamed\n") == std::string::npos);
+        REQUIRE(saved.find("v 0 2 0\n") != std::string::npos);
+    }
+
+    SECTION("deleted section on replacement side") {
+        const auto base = parseMesh(points + second + "o first\ng first\nf 1 2 3\no second\ng second\nf 4 5 6\n");
+        const auto ours = parseMesh(points + second + "o renamed\ng renamed\nf 1 2 3\no second\ng second\nf 4 5 6\n");
+        const auto theirs = parseMesh(movedFirst + "o first\ng first\nf 1 2 3\n");
+        TrackedMergeCase merge(base, ours, theirs);
+        acceptTheirs(merge);
+        const auto saved = savedMerge(merge);
+        REQUIRE(saved.find("o renamed\n") == std::string::npos);
+        REQUIRE(saved.find("g renamed\n") == std::string::npos);
+        REQUIRE(saved.find("v 0 2 0\n") != std::string::npos);
+    }
+
+    SECTION("reordered sections on replacement side") {
+        const auto base = parseMesh(points + second + "o first\ng first\nf 1 2 3\no second\ng second\nf 4 5 6\n");
+        const auto ours = parseMesh(points + second + "o renamed\ng renamed\nf 1 2 3\no second\ng second\nf 4 5 6\n");
+        const auto theirs = parseMesh(movedFirst + second + "o second\ng second\nf 4 5 6\no first\ng first\nf 1 2 3\n");
+        TrackedMergeCase merge(base, ours, theirs);
+        acceptTheirs(merge);
+        const auto saved = savedMerge(merge);
+        REQUIRE(saved.find("o renamed\n") == std::string::npos);
+        REQUIRE(saved.find("g renamed\n") == std::string::npos);
+        REQUIRE(saved.find("v 0 2 0\n") != std::string::npos);
+    }
+}

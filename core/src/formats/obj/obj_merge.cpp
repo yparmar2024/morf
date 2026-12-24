@@ -341,6 +341,109 @@ namespace Morf {
                 }
         };
 
+        struct SectionRun {
+                std::size_t start = 0, end = 0;
+                std::string_view name;
+        };
+
+        std::vector<SectionRun> collectRuns(const Layout& layout, std::size_t Section::* startField,
+                                            std::string_view Section::* nameField) {
+            std::vector<SectionRun> runs;
+            for (auto it = layout.sections.begin(); it != layout.sections.end(); ++it) {
+                if (it->first >= layout.faceCount) break;
+                const auto next = std::next(it);
+                const std::size_t end =
+                    next == layout.sections.end() ? layout.faceCount : std::min(next->first, layout.faceCount);
+                if (it->first == end) continue;
+                const std::size_t start = it->second.*startField;
+                if (runs.empty() || runs.back().start != start)
+                    runs.push_back({start, end, it->second.*nameField});
+                else
+                    runs.back().end = end;
+            }
+            return runs;
+        }
+
+        // When a whole section's geometry is replaced, no face is shared by all three
+        // inputs. Recover an unchanged declaration rename only when base->renamer face
+        // pairs and the replacement section identity are provably unambiguous.
+        void inferField(std::map<std::size_t, Correspondence::Names>& target, const Layout& baseLayout,
+                        const Layout& replacerLayout, const Layout& renamerLayout,
+                        const std::vector<std::size_t>& baseToRenamer, std::size_t Section::* startField,
+                        std::string_view Section::* nameField) {
+            const auto baseRuns = collectRuns(baseLayout, startField, nameField);
+            const auto replacerRuns = collectRuns(replacerLayout, startField, nameField);
+            if (baseRuns.empty() || replacerRuns.empty()) return;
+
+            // Do not guess across deleted or reordered base sections.
+            std::size_t bi = 0;
+            for (const auto& run : replacerRuns)
+                if (bi < baseRuns.size() && run.name == baseRuns[bi].name) ++bi;
+            if (bi != baseRuns.size()) return;
+
+            std::unordered_map<std::string_view, std::size_t> baseCounts, replacerCounts, replacerStartByName;
+            for (const auto& run : baseRuns) ++baseCounts[run.name];
+            for (const auto& run : replacerRuns) {
+                ++replacerCounts[run.name];
+                replacerStartByName[run.name] = run.start;
+            }
+
+            const auto renamerRuns = collectRuns(renamerLayout, startField, nameField);
+            std::unordered_map<std::size_t, std::size_t> renamerSizeByStart;
+            for (const auto& run : renamerRuns) renamerSizeByStart[run.start] = run.end - run.start;
+
+            for (const auto& baseRun : baseRuns) {
+                if (baseCounts[baseRun.name] != 1 || replacerCounts[baseRun.name] != 1) continue;
+                const std::size_t replacerStart = replacerStartByName[baseRun.name];
+                if (target.find(replacerStart) != target.end()) continue;
+
+                std::size_t renamerStart = missing;
+                std::string_view renamerName;
+                bool valid = true;
+                for (std::size_t face = baseRun.start; face < baseRun.end; ++face) {
+                    const std::size_t mapped = baseToRenamer[face];
+                    if (mapped == missing) {
+                        valid = false;
+                        break;
+                    }
+                    const auto mappedSection = renamerLayout.at(mapped);
+                    const std::size_t mappedStart = mappedSection.*startField;
+                    const std::string_view mappedName = mappedSection.*nameField;
+                    if (renamerStart == missing) {
+                        renamerStart = mappedStart;
+                        renamerName = mappedName;
+                    } else if (renamerStart != mappedStart || renamerName != mappedName) {
+                        valid = false;
+                        break;
+                    }
+                }
+                if (!valid || renamerStart == missing) continue;
+                if (renamerSizeByStart[renamerStart] != baseRun.end - baseRun.start) continue;
+                target.emplace(replacerStart, Correspondence::Names{baseRun.name, renamerName});
+            }
+        }
+
+        void inferWholeSections(Correspondence& correspondence, const PolygonMesh& base, const PolygonMesh& renamer,
+                                const Layout& baseLayout, const Layout& replacerLayout, const Layout& renamerLayout,
+                                const DeltaSources* renamerSources) {
+            if (baseLayout.faceCount == 0 || replacerLayout.faceCount == 0 || renamerLayout.faceCount == 0) return;
+
+            std::vector<std::size_t> baseToRenamer(baseLayout.faceCount, missing);
+            if (renamerSources) {
+                for (std::size_t k = 0; k < renamerSources->commonBase.size(); ++k)
+                    baseToRenamer[renamerSources->commonBase[k]] = renamerSources->commonTarget[k];
+            } else if (base.getVertices() == renamer.getVertices() && base.getFaces() == renamer.getFaces()) {
+                for (std::size_t i = 0; i < baseLayout.faceCount; ++i) baseToRenamer[i] = i;
+            } else {
+                return;
+            }
+
+            inferField(correspondence.objects, baseLayout, replacerLayout, renamerLayout, baseToRenamer,
+                       &Section::objectStart, &Section::object);
+            inferField(correspondence.groups, baseLayout, replacerLayout, renamerLayout, baseToRenamer,
+                       &Section::groupStart, &Section::groups);
+        }
+
         std::string combineGroups(std::string_view ours, std::string_view theirs) {
             std::string result, name;
             std::unordered_set<std::string> seen;
@@ -497,6 +600,8 @@ namespace Morf {
                 if (hasLocal) fromLeft.observe(a, before, b);
                 if (hasIncoming) fromRight.observe(b, before, a);
             }
+            if (hasLocal) inferWholeSections(fromLeft, base, theirs, original, left, right, sources[1]);
+            if (hasIncoming) inferWholeSections(fromRight, base, ours, original, right, left, sources[0]);
         }
 
         // Retain local vertex order. Share existing positions with incoming faces.
