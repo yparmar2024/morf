@@ -8,6 +8,7 @@ namespace Morf {
             static constexpr int headerHeight = 60;
             static constexpr int toolbarHeight = 68;
             static constexpr int footerHeight = 38;
+            static constexpr int headerHeightFor(bool preview) { return headerHeight + (preview ? 36 : 0); }
 
             enum class Dialog { None, Leave, GeometrySave };
 
@@ -49,7 +50,7 @@ namespace Morf {
             void button(Rectangle bounds, Action action, const char* text, Color fill, int icon = 0);
             void header(const ComparisonSession& session);
             void toolbar(const ComparisonSession& session);
-            void previewControls(bool split);
+            void previewControls();
             void confirmation(bool resolved, Dialog dialog);
     };
 } // namespace Morf

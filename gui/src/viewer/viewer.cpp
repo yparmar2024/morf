@@ -46,7 +46,7 @@ namespace Morf {
         renderer.createModels(session);
 
         if (preview || session.isResolved())
-            fitModel(renderer, !session.isResolved());
+            fitModel(renderer, !session.isResolved(), preview != nullptr);
         else
             focusOnFace(session);
         startup.stop();
@@ -61,7 +61,8 @@ namespace Morf {
                 dialog = dialog == ViewerUi::Dialog::GeometrySave ? ViewerUi::Dialog::None : ViewerUi::Dialog::Leave;
             }
             if (ui.cameraEnabled(!session.isResolved(), dialog != ViewerUi::Dialog::None)) updateCamera();
-            if (dialog == ViewerUi::Dialog::None && IsKeyPressed(KEY_F)) fitModel(renderer, !session.isResolved());
+            if (dialog == ViewerUi::Dialog::None && IsKeyPressed(KEY_F))
+                fitModel(renderer, !session.isResolved(), preview != nullptr);
 
             BeginDrawing();
 
@@ -134,7 +135,7 @@ namespace Morf {
                 renderer.setShowTints(ui.toggleTints());
                 break;
             case Action::Fit:
-                fitModel(renderer, !session.isResolved());
+                fitModel(renderer, !session.isResolved(), preview != nullptr);
                 break;
             case Action::Previous:
                 session.prevConflict();
@@ -152,7 +153,7 @@ namespace Morf {
                     session.acceptTheirs();
                 renderer.createModels(session);
                 if (session.isResolved())
-                    fitModel(renderer, false);
+                    fitModel(renderer, false, preview != nullptr);
                 else
                     focusOnFace(session);
                 break;
@@ -164,12 +165,12 @@ namespace Morf {
         return saveRequested;
     }
 
-    void Viewer::fitModel(const MeshRenderer& renderer, bool split) {
+    void Viewer::fitModel(const MeshRenderer& renderer, bool split, bool preview) {
         const auto box = renderer.bounds();
         const float height = GetScreenHeight();
         const float width = GetScreenWidth() / (split ? 2.0f : 1.0f);
         const float margin = static_cast<float>(
-            std::max(ViewerUi::headerHeight, split ? ViewerUi::toolbarHeight : ViewerUi::footerHeight));
+            std::max(ViewerUi::headerHeightFor(preview), split ? ViewerUi::toolbarHeight : ViewerUi::footerHeight));
         if (!box) return;
         fitCameraToBounds(camera_, *box, width, height, margin);
     }
