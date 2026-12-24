@@ -328,9 +328,10 @@ namespace Morf {
                             if (record.vertexCount == 0 && record.faceCount == 0) leadingObject = comments.size();
                             current.object = record.text;
                             current.objectStart = record.faceCount;
-                        } else
+                        } else {
                             current.groups = record.text;
-                        current.groupStart = record.faceCount;
+                            current.groupStart = record.faceCount;
+                        }
                         sections[record.faceCount] = current;
                     }
                 }

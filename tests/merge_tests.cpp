@@ -424,3 +424,15 @@ TEST_CASE("OBJ merge validates optional source correspondence pointers", "[obj][
     REQUIRE_THROWS(ObjIO::merge(untracked, base, ours, theirs, {&leftSources, nullptr}));
     REQUIRE_THROWS(ObjIO::merge(untracked, base, ours, theirs, {&leftSources, &rightSources}));
 }
+TEST_CASE("A group rename survives on a replaced face in a later object", "[obj][merge]") {
+    bool renameOurs = GENERATE(true, false);
+    auto doc = [&](int z, const std::string& group) {
+        return points + "v 0 0 " + std::to_string(z) + "\no first\ng " + group + "\nf 1 2 3\no second\nf 1 2 4\n";
+    };
+    const auto base = parseMesh(doc(1, "initial"));
+    const auto renamer = parseMesh(doc(1, "renamed"));
+    const auto replacer = parseMesh(doc(2, "initial"));
+    MergeCase merge(base, renameOurs ? renamer : replacer, renameOurs ? replacer : renamer);
+    REQUIRE(merge.session.isResolved());
+    REQUIRE(savedMerge(merge) == doc(2, "renamed"));
+}
