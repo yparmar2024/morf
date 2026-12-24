@@ -37,8 +37,7 @@ namespace Morf {
         // For now, assume .obj file format
         const auto [baseModel, ourModel, theirModel] = loadObjModels(
             std::array{baseFilePath, ourFilePath, theirFilePath}, {"Base model", "Our model", "Their model"});
-        Delta ourDelta = MeshDiff::computeDelta(baseModel, ourModel);
-        Delta theirDelta = MeshDiff::computeDelta(baseModel, theirModel);
+        const auto [ourDelta, theirDelta] = MeshDiff::computeMergeDeltas(baseModel, ourModel, theirModel);
 
         Viewer viewer;
         const std::array<const std::vector<std::array<float, 3>>*, 3> verticePtrs = {

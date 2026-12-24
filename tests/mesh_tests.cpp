@@ -1,6 +1,7 @@
 #include "morf/compare/mesh_diff.hpp"
 #include "test_support.hpp"
 
+#include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <limits>
 
@@ -76,4 +77,35 @@ TEST_CASE("Canonicalization validates coordinates and face references", "[diff]"
         }
         REQUIRE(rejected);
     }
+}
+
+TEST_CASE("Three-way comparison returns the same deltas as two independent comparisons", "[diff][merge]") {
+    auto repeated = triangle();
+    repeated.addFace({1, 2, 0});
+    auto reversed = triangle();
+    reversed.addFace({2, 1, 0});
+    const std::array<PolygonMesh, 5> meshes{PolygonMesh{}, triangle(), triangle(10), repeated, reversed};
+    auto check = [](const Delta& actual, const Delta& expected) {
+        REQUIRE(actual.common == expected.common);
+        REQUIRE(actual.removed == expected.removed);
+        REQUIRE(actual.added == expected.added);
+    };
+    for (const auto& base : meshes) {
+        for (const auto& ours : meshes) {
+            for (const auto& theirs : meshes) {
+                const auto [left, right] = MeshDiff::computeMergeDeltas(base, ours, theirs);
+                check(left, MeshDiff::computeDelta(base, ours));
+                check(right, MeshDiff::computeDelta(base, theirs));
+            }
+        }
+    }
+}
+
+TEST_CASE("Three-way comparison validates each input", "[diff][merge]") {
+    const auto valid = triangle();
+    auto invalid = valid;
+    invalid.addFace({0, 1, 3});
+    REQUIRE_THROWS(MeshDiff::computeMergeDeltas(invalid, valid, valid));
+    REQUIRE_THROWS(MeshDiff::computeMergeDeltas(valid, invalid, valid));
+    REQUIRE_THROWS(MeshDiff::computeMergeDeltas(valid, valid, invalid));
 }

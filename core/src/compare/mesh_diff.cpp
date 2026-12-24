@@ -7,8 +7,8 @@
 #include <vector>
 
 namespace Morf {
-    Delta MeshDiff::computeDelta(const PolygonMesh& base, const PolygonMesh& target) {
-        ScopedPhase phase("Compare models");
+    static Delta compareWithBase(const PolygonMesh& base, std::vector<std::vector<std::size_t>> baseCanon,
+                                 const PolygonMesh& target) {
         const auto isLess = [&](const std::vector<std::size_t>& baseFace,
                                 const std::vector<std::array<float, 3>>& baseVertices,
                                 const std::vector<std::size_t>& targetFace,
@@ -23,7 +23,6 @@ namespace Morf {
         };
 
         Delta delta;
-        auto baseCanon = base.getCanonicalForm();
         auto targetCanon = target.getCanonicalForm();
         const auto& bVerts = base.getVertices();
         const auto& tVerts = target.getVertices();
@@ -49,5 +48,28 @@ namespace Morf {
         while (j < targetCanon.size()) delta.added.push_back(std::move(targetCanon[j++]));
 
         return delta;
+    }
+
+    Delta MeshDiff::computeDelta(const PolygonMesh& base, const PolygonMesh& target) {
+        ScopedPhase phase("Compare models");
+        return compareWithBase(base, base.getCanonicalForm(), target);
+    }
+
+    std::pair<Delta, Delta> MeshDiff::computeMergeDeltas(const PolygonMesh& base, const PolygonMesh& ours,
+                                                         const PolygonMesh& theirs) {
+        std::vector<std::vector<std::size_t>> baseCanon;
+        std::pair<Delta, Delta> deltas;
+        {
+            ScopedPhase phase("Compare models");
+            baseCanon = base.getCanonicalForm();
+            // Each delta owns every base face in either common or removed.
+            // Give the first comparison a copy and the second the original storage.
+            deltas.first = compareWithBase(base, baseCanon, ours);
+        }
+        {
+            ScopedPhase phase("Compare models");
+            deltas.second = compareWithBase(base, std::move(baseCanon), theirs);
+        }
+        return deltas;
     }
 } // namespace Morf
