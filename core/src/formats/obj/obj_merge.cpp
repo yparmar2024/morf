@@ -118,6 +118,39 @@ namespace Morf {
 
         struct Section {
                 std::string_view object, groups;
+                std::size_t objectStart = 0, groupStart = 0;
+        };
+
+        // A replacement has no match in the other input. Infer the other side's
+        // declarations only when shared faces from this source run agree.
+        struct Correspondence {
+                struct Names {
+                        std::string_view base, other;
+                        bool ambiguous = false;
+                };
+                std::map<std::size_t, Names> objects, groups;
+
+                void observe(Section source, Section base, Section other) {
+                    auto record = [](auto& names, std::size_t start, std::string_view from, std::string_view to) {
+                        auto& entry = names.try_emplace(start, Names{from, to}).first->second;
+                        if (entry.base != from || entry.other != to) entry.ambiguous = true;
+                    };
+                    record(objects, source.objectStart, base.object, other.object);
+                    record(groups, source.groupStart, base.groups, other.groups);
+                }
+
+                void infer(Section source, Section& base, Section& other) const {
+                    other = source;
+                    auto apply = [](const auto& names, std::size_t start, std::string_view& from,
+                                    std::string_view& to) {
+                        auto it = names.find(start);
+                        if (it == names.end() || it->second.ambiguous) return;
+                        from = it->second.base;
+                        to = it->second.other;
+                    };
+                    apply(objects, source.objectStart, base.object, other.object);
+                    apply(groups, source.groupStart, base.groups, other.groups);
+                }
         };
         struct Layout {
                 std::map<std::size_t, Section> sections;
@@ -136,8 +169,10 @@ namespace Morf {
                         if (record.kind == Kind::Object) {
                             if (record.vertexCount == 0 && record.faceCount == 0) leadingObject = comments.size();
                             current.object = record.text;
+                            current.objectStart = record.faceCount;
                         } else
                             current.groups = record.text;
+                        current.groupStart = record.faceCount;
                         sections[record.faceCount] = current;
                     }
                 }
@@ -291,6 +326,18 @@ namespace Morf {
         const bool hasIncoming = !matches.empty() && matches.back().ours == missing;
         insertIncoming(matches, theirs.getFaces().size());
 
+        Correspondence fromLeft, fromRight;
+        const bool hasLocal =
+            std::any_of(matches.begin(), matches.end(), [](const auto& m) { return m.theirs == missing; });
+        if (hasIncoming || hasLocal) {
+            for (const auto& match : matches) {
+                if (match.base == missing || match.ours == missing || match.theirs == missing) continue;
+                const auto before = original.at(match.base), a = left.at(match.ours), b = right.at(match.theirs);
+                if (hasLocal) fromLeft.observe(a, before, b);
+                if (hasIncoming) fromRight.observe(b, before, a);
+            }
+        }
+
         // Retain local vertex order. Share existing positions with incoming faces.
         FaceIndices local(ours.getVertices().size(), missing), incoming(theirs.getVertices().size(), missing);
         for (const auto& match : matches) {
@@ -326,8 +373,10 @@ namespace Morf {
         auto declare = [&](const Match& match, bool objectOnly) {
             auto baseSection = original.at(match.base);
             auto a = left.at(match.ours), b = right.at(match.theirs);
+            if (match.ours == missing) fromRight.infer(b, baseSection, a);
+            if (match.theirs == missing) fromLeft.infer(a, baseSection, b);
             if (objectOnly) baseSection.groups = a.groups = b.groups = {};
-            declarations.emit(output, baseSection, match.ours != missing ? a : b, match.theirs != missing ? b : a);
+            declarations.emit(output, baseSection, a, b);
         };
         if (!matches.empty()) {
             const auto& first = matches.front();

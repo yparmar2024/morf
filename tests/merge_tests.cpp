@@ -208,3 +208,15 @@ TEST_CASE("Independent additions retain source sections and remap vertex indices
                     parseMesh(extra + "o incoming\ng blue\nf 3 1 2\n"));
     REQUIRE(savedMerge(merge) == points + extra + "o local\ng red\nf 1 2 3\no incoming\ng blue\nf 6 4 5\n");
 }
+
+TEST_CASE("A replacement inherits the shared faces' resolution for the same object and groups", "[obj][merge]") {
+    const std::string faces = "f 1 2 4\nf 1 2 3\n";
+    auto side = [&](std::string name, int z) {
+        return parseMesh("o " + name + "\n" + points + "v 0 0 " + std::to_string(z) + "\ng common " + name + "\n" +
+                         faces);
+    };
+    MergeCase merge(side("base", 1), side("ours", 2), side("theirs", 3));
+    while (!merge.session.isResolved()) merge.session.acceptTheirs();
+    REQUIRE(savedMerge(merge) ==
+            "o ours\n# morf: alternate object (theirs): theirs\n" + points + "v 0 0 3\ng common ours theirs\n" + faces);
+}
