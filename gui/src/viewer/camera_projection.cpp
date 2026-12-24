@@ -55,7 +55,6 @@ namespace Morf {
 
         const Vector3 center = Vector3Lerp(bounds->min, bounds->max, 0.5f);
         const Vector3 half = Vector3Scale(Vector3Subtract(bounds->max, bounds->min), 0.5f);
-        const double radius = static_cast<double>(Vector3Length(half));
         const double centerDepth =
             static_cast<double>(Vector3DotProduct(Vector3Subtract(center, camera.position), forward));
         const double halfDepth = static_cast<double>(std::abs(forward.x) * half.x + std::abs(forward.y) * half.y +
@@ -63,17 +62,14 @@ namespace Morf {
         const double minDepth = centerDepth - halfDepth;
         const double maxDepth = centerDepth + halfDepth;
 
-        if (!std::isfinite(minDepth) || !std::isfinite(maxDepth) || !std::isfinite(radius)) {
+        if (!std::isfinite(minDepth) || !std::isfinite(maxDepth)) {
             return {kDefaultNear, kDefaultFar};
         }
 
-        const double farPlane = maxDepth > 0.0 ? std::max({maxDepth * 1.25, maxDepth + radius * 0.25, kMinFar})
-                                               : std::max({targetDist * 2.0, radius * 2.0, kDefaultFar});
-
-        // When the camera sits inside the AABB (e.g. zoom-in or focusOnFace), keep near tight
-        // enough not to clip nearby faces even if targetDist is large.
-        const double candidateNear = minDepth > 0.0 ? minDepth * 0.5 : std::min(kDefaultNear, farPlane * 1e-3);
-        const double nearPlane = std::clamp(candidateNear, farPlane / kMaxDepthRatio, farPlane * 0.5);
+        // Width perpendicular to the camera must not expand the depth interval.
+        const double farPlane =
+            maxDepth > 0.0 ? std::max(maxDepth * 1.25, kMinFar) : std::max(targetDist * 2.0, kDefaultFar);
+        const double nearPlane = minDepth > 0.0 ? minDepth * 0.5 : std::min(kDefaultNear, farPlane * 1e-3);
         return {nearPlane, farPlane};
     }
 
