@@ -4,10 +4,13 @@
 #include "morf/performance/timing.hpp"
 
 #include <algorithm>
+#include <cstdint>
 #include <iterator>
 #include <map>
 #include <set>
 #include <stdexcept>
+#include <type_traits>
+#include <utility>
 
 namespace Morf {
     namespace {
@@ -71,6 +74,11 @@ namespace Morf {
 
     void ComparisonSession::autoMerge() {
         ScopedPhase phase("Resolve independent edits");
+        static_assert(std::is_nothrow_move_constructible_v<std::vector<std::size_t>> &&
+                          std::is_nothrow_move_assignable_v<std::vector<std::size_t>> &&
+                          std::is_nothrow_destructible_v<std::vector<std::size_t>>,
+                      "autoMerge commit requires nothrow vector element transfers.");
+
         const auto isLess = [&](const std::vector<std::size_t>& baseFace,
                                 const std::vector<std::array<float, 3>>& baseVertices,
                                 const std::vector<std::size_t>& targetFace,
@@ -84,112 +92,148 @@ namespace Morf {
             return false;
         };
 
-        std::vector<std::vector<std::size_t>> remainingLeftAdds;
-        std::vector<std::vector<std::size_t>> remainingRightAdds;
+        enum class FaceAction : std::uint8_t {
+            Discard,
+            MatchedInactive,
+            Remaining,
+            KeepActive,
+        };
 
-        std::size_t i = 0, j = 0;
-        while (i < activeLeftAdds_.size() && j < activeRightAdds_.size()) {
-            const auto& leftFace = activeLeftAdds_[i];
-            const auto& rightFace = activeRightAdds_[j];
+        std::vector<FaceAction> leftAddPlan(activeLeftAdds_.size(), FaceAction::Remaining);
+        std::vector<FaceAction> rightAddPlan(activeRightAdds_.size(), FaceAction::Remaining);
 
-            if (isLess(leftFace, leftVertices_, rightFace, rightVertices_)) {
-                remainingLeftAdds.push_back(leftFace);
-                i++;
-            } else if (isLess(rightFace, rightVertices_, leftFace, leftVertices_)) {
-                remainingRightAdds.push_back(rightFace);
-                j++;
-            } else {
-                inactiveLeftIndices_.push_back(leftFace);
-                i++;
-                j++;
+        {
+            std::size_t i = 0, j = 0;
+            while (i < activeLeftAdds_.size() && j < activeRightAdds_.size()) {
+                const auto& leftFace = activeLeftAdds_[i];
+                const auto& rightFace = activeRightAdds_[j];
+
+                if (isLess(leftFace, leftVertices_, rightFace, rightVertices_)) {
+                    ++i;
+                } else if (isLess(rightFace, rightVertices_, leftFace, leftVertices_)) {
+                    ++j;
+                } else {
+                    leftAddPlan[i] = FaceAction::MatchedInactive;
+                    rightAddPlan[j] = FaceAction::Discard;
+                    ++i;
+                    ++j;
+                }
             }
         }
-        while (i < activeLeftAdds_.size()) remainingLeftAdds.push_back(activeLeftAdds_[i++]);
-        while (j < activeRightAdds_.size()) remainingRightAdds.push_back(activeRightAdds_[j++]);
 
-        std::vector<std::vector<std::size_t>> remainingLeftRemoves;
-        std::vector<std::vector<std::size_t>> remainingRightRemoves;
+        std::vector<FaceAction> leftRemovePlan(activeLeftRemoves_.size(), FaceAction::Remaining);
+        std::vector<FaceAction> rightRemovePlan(activeRightRemoves_.size(), FaceAction::Remaining);
 
-        i = 0, j = 0;
-        while (i < activeLeftRemoves_.size() && j < activeRightRemoves_.size()) {
-            const auto& leftFace = activeLeftRemoves_[i];
-            const auto& rightFace = activeRightRemoves_[j];
+        {
+            std::size_t i = 0, j = 0;
+            while (i < activeLeftRemoves_.size() && j < activeRightRemoves_.size()) {
+                const auto& leftFace = activeLeftRemoves_[i];
+                const auto& rightFace = activeRightRemoves_[j];
 
-            if (isLess(leftFace, baseVertices_, rightFace, baseVertices_)) {
-                remainingLeftRemoves.push_back(leftFace);
-                i++;
-            } else if (isLess(rightFace, baseVertices_, leftFace, baseVertices_)) {
-                remainingRightRemoves.push_back(rightFace);
-                j++;
-            } else {
-                i++;
-                j++;
+                if (isLess(leftFace, baseVertices_, rightFace, baseVertices_)) {
+                    ++i;
+                } else if (isLess(rightFace, baseVertices_, leftFace, baseVertices_)) {
+                    ++j;
+                } else {
+                    leftRemovePlan[i] = FaceAction::Discard;
+                    rightRemovePlan[j] = FaceAction::Discard;
+                    ++i;
+                    ++j;
+                }
             }
         }
-        while (i < activeLeftRemoves_.size()) remainingLeftRemoves.push_back(activeLeftRemoves_[i++]);
-        while (j < activeRightRemoves_.size()) remainingRightRemoves.push_back(activeRightRemoves_[j++]);
+
+        const auto remainingIndices = [](const std::vector<FaceAction>& plan) {
+            std::vector<std::size_t> remaining;
+            remaining.reserve(std::count(plan.begin(), plan.end(), FaceAction::Remaining));
+            for (std::size_t i = 0; i < plan.size(); ++i)
+                if (plan[i] == FaceAction::Remaining) remaining.push_back(i);
+            return remaining;
+        };
+        const auto remainingRightAdds = remainingIndices(rightAddPlan);
+        const auto remainingRightRemoves = remainingIndices(rightRemovePlan);
 
         // Merge conflicts only occur between the following:
         // - left adds to right adds
         // - left adds to right removes
         // - left removes to right adds
-        std::vector<bool> leftAddCollides(remainingLeftAdds.size(), false);
-        std::vector<bool> rightAddCollides(remainingRightAdds.size(), false);
-        std::vector<bool> leftRemoveCollides(remainingLeftRemoves.size(), false);
-        std::vector<bool> rightRemoveCollides(remainingRightRemoves.size(), false);
+        for (std::size_t i = 0; i < activeLeftAdds_.size(); ++i) {
+            if (leftAddPlan[i] == FaceAction::MatchedInactive) continue;
+            const AABB lBox = getFaceBox(activeLeftAdds_[i], leftVertices_);
 
-        for (std::size_t i = 0; i < remainingLeftAdds.size(); ++i) {
-            AABB lBox = getFaceBox(remainingLeftAdds[i], leftVertices_);
-
-            for (std::size_t j = 0; j < remainingRightAdds.size(); ++j) {
-                if (boxesOverlap(lBox, getFaceBox(remainingRightAdds[j], rightVertices_))) {
-                    leftAddCollides[i] = true;
-                    rightAddCollides[j] = true;
+            for (std::size_t j : remainingRightAdds) {
+                if (boxesOverlap(lBox, getFaceBox(activeRightAdds_[j], rightVertices_))) {
+                    leftAddPlan[i] = FaceAction::KeepActive;
+                    rightAddPlan[j] = FaceAction::KeepActive;
                 }
             }
 
-            for (std::size_t j = 0; j < remainingRightRemoves.size(); ++j) {
-                if (boxesOverlap(lBox, getFaceBox(remainingRightRemoves[j], baseVertices_))) {
-                    leftAddCollides[i] = true;
-                    rightRemoveCollides[j] = true;
+            for (std::size_t j : remainingRightRemoves) {
+                if (boxesOverlap(lBox, getFaceBox(activeRightRemoves_[j], baseVertices_))) {
+                    leftAddPlan[i] = FaceAction::KeepActive;
+                    rightRemovePlan[j] = FaceAction::KeepActive;
                 }
             }
         }
 
-        for (std::size_t i = 0; i < remainingLeftRemoves.size(); ++i) {
-            AABB lBox = getFaceBox(remainingLeftRemoves[i], baseVertices_);
+        for (std::size_t i = 0; i < activeLeftRemoves_.size(); ++i) {
+            if (leftRemovePlan[i] == FaceAction::Discard) continue;
+            const AABB lBox = getFaceBox(activeLeftRemoves_[i], baseVertices_);
 
-            for (std::size_t j = 0; j < remainingRightAdds.size(); ++j) {
-                if (boxesOverlap(lBox, getFaceBox(remainingRightAdds[j], rightVertices_))) {
-                    leftRemoveCollides[i] = true;
-                    rightAddCollides[j] = true;
+            for (std::size_t j : remainingRightAdds) {
+                if (boxesOverlap(lBox, getFaceBox(activeRightAdds_[j], rightVertices_))) {
+                    leftRemovePlan[i] = FaceAction::KeepActive;
+                    rightAddPlan[j] = FaceAction::KeepActive;
                 }
             }
         }
 
-        activeLeftAdds_.clear();
-        activeRightAdds_.clear();
-        activeLeftRemoves_.clear();
-        activeRightRemoves_.clear();
+        const auto inactiveLeftAddCount =
+            static_cast<std::size_t>(std::count_if(leftAddPlan.begin(), leftAddPlan.end(),
+                                                   [](FaceAction action) { return action != FaceAction::KeepActive; }));
+        const auto inactiveRightAddCount =
+            static_cast<std::size_t>(std::count(rightAddPlan.begin(), rightAddPlan.end(), FaceAction::Remaining));
 
-        for (std::size_t i = 0; i < remainingLeftAdds.size(); ++i) {
-            if (leftAddCollides[i])
-                activeLeftAdds_.push_back(remainingLeftAdds[i]);
-            else
-                inactiveLeftIndices_.push_back(remainingLeftAdds[i]);
+        // Reserve destination vectors before moving any faces so commit cannot throw.
+        if (inactiveLeftAddCount > 0) {
+            inactiveLeftIndices_.reserve(inactiveLeftIndices_.size() + inactiveLeftAddCount);
         }
-        for (std::size_t i = 0; i < remainingRightAdds.size(); ++i) {
-            if (rightAddCollides[i])
-                activeRightAdds_.push_back(remainingRightAdds[i]);
-            else
-                inactiveRightIndices_.push_back(remainingRightAdds[i]);
+        if (inactiveRightAddCount > 0) {
+            inactiveRightIndices_.reserve(inactiveRightIndices_.size() + inactiveRightAddCount);
         }
-        for (std::size_t i = 0; i < remainingLeftRemoves.size(); ++i) {
-            if (leftRemoveCollides[i]) activeLeftRemoves_.push_back(remainingLeftRemoves[i]);
+
+        for (std::size_t i = 0; i < activeLeftAdds_.size(); ++i) {
+            if (leftAddPlan[i] == FaceAction::MatchedInactive) {
+                inactiveLeftIndices_.push_back(std::move(activeLeftAdds_[i]));
+            }
         }
-        for (std::size_t i = 0; i < remainingRightRemoves.size(); ++i) {
-            if (rightRemoveCollides[i]) activeRightRemoves_.push_back(remainingRightRemoves[i]);
+        for (std::size_t i = 0; i < activeLeftAdds_.size(); ++i) {
+            if (leftAddPlan[i] == FaceAction::Remaining) {
+                inactiveLeftIndices_.push_back(std::move(activeLeftAdds_[i]));
+            }
         }
+        for (std::size_t i = 0; i < activeRightAdds_.size(); ++i) {
+            if (rightAddPlan[i] == FaceAction::Remaining) {
+                inactiveRightIndices_.push_back(std::move(activeRightAdds_[i]));
+            }
+        }
+
+        const auto compactActive = [](std::vector<std::vector<std::size_t>>& faces,
+                                      const std::vector<FaceAction>& plan) noexcept {
+            std::size_t write = 0;
+            for (std::size_t read = 0; read < faces.size(); ++read) {
+                if (plan[read] == FaceAction::KeepActive) {
+                    if (write != read) faces[write] = std::move(faces[read]);
+                    ++write;
+                }
+            }
+            faces.resize(write);
+        };
+
+        compactActive(activeLeftAdds_, leftAddPlan);
+        compactActive(activeRightAdds_, rightAddPlan);
+        compactActive(activeLeftRemoves_, leftRemovePlan);
+        compactActive(activeRightRemoves_, rightRemovePlan);
 
         const int total = getTotalConflicts();
         selected_ = total > 0 ? std::min(selected_, total - 1) : 0;
@@ -215,7 +259,7 @@ namespace Morf {
         int idx = selected_;
 
         if (idx < activeLeftAdds_.size()) {
-            inactiveLeftIndices_.push_back(activeLeftAdds_[idx]);
+            inactiveLeftIndices_.push_back(std::move(activeLeftAdds_[idx]));
             activeLeftAdds_.erase(activeLeftAdds_.begin() + idx);
         } else if ((idx -= activeLeftAdds_.size()) < activeLeftRemoves_.size()) {
             activeLeftRemoves_.erase(activeLeftRemoves_.begin() + idx);
@@ -223,7 +267,7 @@ namespace Morf {
             activeRightAdds_.erase(activeRightAdds_.begin() + idx);
         } else {
             idx -= activeRightAdds_.size();
-            inactiveBaseIndices_.push_back(activeRightRemoves_[idx]);
+            inactiveBaseIndices_.push_back(std::move(activeRightRemoves_[idx]));
             activeRightRemoves_.erase(activeRightRemoves_.begin() + idx);
         }
         if (getTotalConflicts() > 0 && selected_ >= getTotalConflicts()) selected_ = getTotalConflicts() - 1;
@@ -236,10 +280,10 @@ namespace Morf {
         if (idx < activeLeftAdds_.size()) {
             activeLeftAdds_.erase(activeLeftAdds_.begin() + idx);
         } else if ((idx -= activeLeftAdds_.size()) < activeLeftRemoves_.size()) {
-            inactiveBaseIndices_.push_back(activeLeftRemoves_[idx]);
+            inactiveBaseIndices_.push_back(std::move(activeLeftRemoves_[idx]));
             activeLeftRemoves_.erase(activeLeftRemoves_.begin() + idx);
         } else if ((idx -= activeLeftRemoves_.size()) < activeRightAdds_.size()) {
-            inactiveRightIndices_.push_back(activeRightAdds_[idx]);
+            inactiveRightIndices_.push_back(std::move(activeRightAdds_[idx]));
             activeRightAdds_.erase(activeRightAdds_.begin() + idx);
         } else {
             idx -= activeRightAdds_.size();
@@ -258,18 +302,17 @@ namespace Morf {
         auto addFace = [&](const std::vector<std::size_t>& faceIndices,
                            const std::vector<std::array<float, 3>>& sourceVertices) {
             std::vector<std::size_t> newFaceIndices;
+            newFaceIndices.reserve(faceIndices.size());
             for (std::size_t vIdx : faceIndices) {
                 const auto& pt = sourceVertices[vIdx];
 
-                if (vertexMap.find(pt) == vertexMap.end()) {
-                    vertexMap[pt] = mergedVertices.size();
-                    mergedVertices.push_back(pt);
-                }
-                newFaceIndices.push_back(vertexMap[pt]);
+                const auto [it, inserted] = vertexMap.try_emplace(pt, mergedVertices.size());
+                if (inserted) mergedVertices.push_back(pt);
+                newFaceIndices.push_back(it->second);
             }
 
             if (uniqueFaces.insert(newFaceIndices).second) {
-                mergedIndices.push_back(newFaceIndices);
+                mergedIndices.push_back(std::move(newFaceIndices));
             }
         };
 
@@ -277,6 +320,6 @@ namespace Morf {
         for (const auto& f : inactiveLeftIndices_) addFace(f, leftVertices_);
         for (const auto& f : inactiveRightIndices_) addFace(f, rightVertices_);
 
-        return {mergedVertices, mergedIndices};
+        return {std::move(mergedVertices), std::move(mergedIndices)};
     }
 } // namespace Morf

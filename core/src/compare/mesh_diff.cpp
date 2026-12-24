@@ -3,6 +3,7 @@
 #include "morf/performance/timing.hpp"
 
 #include <cstddef>
+#include <utility>
 #include <vector>
 
 namespace Morf {
@@ -29,23 +30,23 @@ namespace Morf {
 
         std::size_t i = 0, j = 0;
         while (i < baseCanon.size() && j < targetCanon.size()) {
-            auto b = baseCanon[i];
-            auto t = targetCanon[j];
+            auto& b = baseCanon[i];
+            auto& t = targetCanon[j];
 
             if (isLess(b, bVerts, t, tVerts)) {
-                delta.removed.push_back(b);
+                delta.removed.push_back(std::move(b));
                 i++;
             } else if (isLess(t, tVerts, b, bVerts)) {
-                delta.added.push_back(t);
+                delta.added.push_back(std::move(t));
                 j++;
             } else {
-                delta.common.push_back(b);
+                delta.common.push_back(std::move(b));
                 i++;
                 j++;
             }
         }
-        while (i < baseCanon.size()) delta.removed.push_back(baseCanon[i++]);
-        while (j < targetCanon.size()) delta.added.push_back(targetCanon[j++]);
+        while (i < baseCanon.size()) delta.removed.push_back(std::move(baseCanon[i++]));
+        while (j < targetCanon.size()) delta.added.push_back(std::move(targetCanon[j++]));
 
         return delta;
     }

@@ -78,6 +78,30 @@ TEST_CASE("Overlapping alternatives can be resolved with either side", "[merge]"
     REQUIRE(faces.size() == 1);
 }
 
+TEST_CASE("Resolving a removal against an addition keeps the original faces reusable", "[merge]") {
+    const bool keepOurs = GENERATE(true, false);
+    auto extended = triangle();
+    extended.addVertex({1, 1, 0});
+    extended.addFace({2, 1, 3});
+    MergeCase merge(triangle(), keepOurs ? extended : PolygonMesh{}, keepOurs ? PolygonMesh{} : extended);
+    REQUIRE(merge.session.getTotalConflicts() == 2);
+    merge.session.autoMerge();
+    REQUIRE(merge.session.getTotalConflicts() == 2);
+    for (int i = 0; i < 2; ++i) {
+        if (keepOurs)
+            merge.session.acceptOurs();
+        else
+            merge.session.acceptTheirs();
+    }
+    REQUIRE(merge.session.isResolved());
+    const auto result = merge.session.getMergedGeometry();
+    REQUIRE(result.first == extended.getVertices());
+    REQUIRE(result.second == extended.getFaces());
+    REQUIRE(merge.session.getMergedGeometry() == result);
+    REQUIRE(merge.base.getFaces() == triangle().getFaces());
+    REQUIRE((keepOurs ? merge.ours : merge.theirs).getFaces() == extended.getFaces());
+}
+
 TEST_CASE("Conflict navigation wraps and automatic merging keeps selection valid", "[merge]") {
     auto ours = triangle(), theirs = triangle(.2f);
     const auto secondOurs = triangle(10);
@@ -106,6 +130,47 @@ TEST_CASE("Conflict navigation wraps and automatic merging keeps selection valid
     merge.session.nextConflict();
     merge.session.prevConflict();
     REQUIRE(merge.session.isResolved());
+}
+
+TEST_CASE("Automatic merging preserves matched and independent addition order", "[merge]") {
+    auto appendTriangle = [](PolygonMesh& mesh, float offset) {
+        const auto tri = triangle(offset);
+        const auto firstVertex = mesh.getVertices().size();
+        for (const auto& v : tri.getVertices()) mesh.addVertex(v);
+        mesh.addFace({firstVertex, firstVertex + 1, firstVertex + 2});
+    };
+
+    PolygonMesh base, ours, theirs;
+    appendTriangle(base, 40);
+    appendTriangle(base, 50);
+
+    appendTriangle(ours, 0);
+    appendTriangle(ours, 5);
+    appendTriangle(ours, 10);
+    appendTriangle(ours, 30);
+
+    appendTriangle(theirs, 5);
+    appendTriangle(theirs, 20);
+    appendTriangle(theirs, 30.2f);
+    appendTriangle(theirs, 50);
+
+    MergeCase merge(std::move(base), std::move(ours), std::move(theirs));
+    REQUIRE(merge.session.getCommonBaseIndices().empty());
+    REQUIRE(merge.session.getOurBaseIndices() ==
+            std::vector<std::vector<std::size_t>>{{3, 4, 5}, {0, 1, 2}, {6, 7, 8}});
+    REQUIRE(merge.session.getTheirBaseIndices() == std::vector<std::vector<std::size_t>>{{3, 4, 5}});
+    REQUIRE(merge.session.getOurAddedIndices() == std::vector<std::vector<std::size_t>>{{9, 10, 11}});
+    REQUIRE(merge.session.getTheirAddedIndices() == std::vector<std::vector<std::size_t>>{{6, 7, 8}});
+    REQUIRE(merge.session.getOurRemovedIndices().empty());
+    REQUIRE(merge.session.getTheirRemovedIndices().empty());
+    REQUIRE(merge.session.getTotalConflicts() == 2);
+
+    const auto expectedOurBase = merge.session.getOurBaseIndices();
+    const auto expectedTheirBase = merge.session.getTheirBaseIndices();
+    merge.session.autoMerge();
+    REQUIRE(merge.session.getOurBaseIndices() == expectedOurBase);
+    REQUIRE(merge.session.getTheirBaseIndices() == expectedTheirBase);
+    REQUIRE(merge.session.getTotalConflicts() == 2);
 }
 
 TEST_CASE("Session validates null sources and invalid face indices", "[merge]") {
