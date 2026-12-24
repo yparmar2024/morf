@@ -5,38 +5,48 @@
 #include "morf/merge/comparison_session.hpp"
 #include "raylib.h"
 
-#include <array>
-#include <cstddef>
 #include <optional>
-#include <vector>
 
 namespace Morf {
+    class MaterialPreview;
+
     class MeshRenderer {
         private:
-            ::Model baseCommonModel_ = {0};
-            ::Model ourCommonModel_ = {0};
-            ::Model theirCommonModel_ = {0};
+            enum class Change { None, Added, Removed };
 
-            ::Model ourAddsModel_ = {0};
-            ::Model ourRemovesModel_ = {0};
-            ::Model theirAddsModel_ = {0};
-            ::Model theirRemovesModel_ = {0};
+            struct RenderGroup {
+                    ::Model model{};
+                    std::vector<Vector3> outline;
+            };
 
+            RenderGroup baseCommon_, leftBaseCommon_, rightBaseCommon_;
+            RenderGroup ourCommon_, theirCommon_;
+            RenderGroup ourAdds_, ourRemoves_, theirAdds_, theirRemoves_;
+
+            const MaterialPreview* preview_;
+            Shader lighting_{};
             std::optional<BoundingBox> bounds_;
-            bool loaded_ = false;
+            int tintLocation_ = -1;
+            bool showTints_ = true;
 
             std::optional<BoundingBox> computeBounds() const;
-
-        public:
-            void createModels(const ComparisonSession& session);
-            std::optional<BoundingBox> bounds() const;
-            ::Model buildModel(const std::vector<std::array<float, 3>>& vertices,
-                               const std::vector<std::vector<std::size_t>>& indices, Color color);
-            void drawFullView();
-            void drawLeftView();
-            void drawRightView();
-            void drawHighlight(const ComparisonSession& session);
             void unloadModels();
             void initLighting();
+            void drawGroup(const RenderGroup& group, Change change = Change::None) const;
+            void drawOutlines(const RenderGroup& accepted, const RenderGroup& added, const RenderGroup& removed) const;
+
+        public:
+            explicit MeshRenderer(const MaterialPreview* preview = nullptr) : preview_(preview) {}
+            ~MeshRenderer();
+            MeshRenderer(const MeshRenderer&) = delete;
+            MeshRenderer& operator=(const MeshRenderer&) = delete;
+
+            void createModels(const ComparisonSession& session);
+            std::optional<BoundingBox> bounds() const { return bounds_; }
+            void setShowTints(bool show) { showTints_ = show; }
+            void drawFullView() const;
+            void drawLeftView() const;
+            void drawRightView() const;
+            void drawHighlight(const ComparisonSession& session);
     };
 } // namespace Morf

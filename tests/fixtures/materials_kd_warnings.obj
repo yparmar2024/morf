@@ -1,0 +1,21 @@
+# Exercises duplicate and malformed Kd warnings in the referenced MTL.
+mtllib materials_kd_warnings.mtl
+o warnings
+v 0 0 0
+v 1 0 0
+v 0 1 0
+v 2 0 0
+v 3 0 0
+v 2 1 0
+v 4 0 0
+v 5 0 0
+v 4 1 0
+g dup
+usemtl duplicate_kd
+f 1 2 3
+g bad_arity
+usemtl malformed_arity
+f 4 5 6
+g bad_token
+usemtl malformed_token
+f 7 8 9

@@ -1,0 +1,9 @@
+newmtl duplicate_kd
+Kd 0 0 1
+Kd 1 0 0
+
+newmtl malformed_arity
+Kd 1 0
+
+newmtl malformed_token
+Kd 0 bad 1

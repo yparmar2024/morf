@@ -60,9 +60,12 @@ namespace Morf {
 
     ObjModel ObjIO::parse(const std::string& filePath) { return parse(filePath, std::cerr); }
 
-    ObjModel ObjIO::parse(const std::string& filePath, std::ostream& diagnostics) {
+    ObjModel ObjIO::parse(const std::string& filePath, std::ostream& diagnostics,
+                          std::vector<std::string>* faceMaterials) {
         ScopedPhase phase("Parse OBJ (includes mapped reads)");
         ObjModel model;
+        std::string activeMaterial;
+        if (faceMaterials) faceMaterials->clear();
         MappedFile file(filePath);
         std::string_view line;
         std::size_t lineNumber = 0;
@@ -182,8 +185,17 @@ namespace Morf {
                         invalidArgs["degenerate (zero-area/collinear) faces"]++;
                     } else {
                         model.addFace(std::move(face));
+                        if (faceMaterials) faceMaterials->push_back(activeMaterial);
                     }
                 }
+            } else if (faceMaterials && keyword == "usemtl") {
+                const auto start = line.find_first_not_of(" \t\r\n\f\v");
+                const auto end = line.find_last_not_of(" \t\r\n\f\v");
+                activeMaterial =
+                    start == std::string_view::npos ? std::string{} : std::string(line.substr(start, end - start + 1));
+            } else if (faceMaterials && keyword == "mtllib") {
+                // The explicit preview library supersedes authored references.
+                continue;
             } else if (keyword == "o") {
                 model.addObject({std::string(takeToken(line, whitespace)), {}});
             } else if (!keyword.empty()) {

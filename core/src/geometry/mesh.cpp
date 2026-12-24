@@ -5,9 +5,10 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <utility>
 
 namespace Morf {
-    std::vector<std::vector<std::size_t>> PolygonMesh::getCanonicalForm() const {
+    std::vector<CanonicalFace> PolygonMesh::getCanonicalFaces() const {
         ScopedPhase phase("Canonicalize model");
         for (const auto& vertex : vertices)
             for (float coordinate : vertex)
@@ -17,9 +18,10 @@ namespace Morf {
             for (std::size_t index : face)
                 if (index >= vertices.size()) throw std::runtime_error("Face index out of range.");
         }
-        std::vector<std::vector<std::size_t>> canonicalFaces = faces;
-
-        for (auto& face : canonicalFaces) {
+        std::vector<CanonicalFace> canonicalFaces;
+        canonicalFaces.reserve(faces.size());
+        for (std::size_t source = 0; source < faces.size(); ++source) {
+            auto& face = canonicalFaces.emplace_back(CanonicalFace{faces[source], source}).indices;
             auto minIter =
                 std::min_element(face.begin(), face.end(), [this](const std::size_t& i, const std::size_t& j) -> bool {
                     const auto& vI = vertices[i];
@@ -33,7 +35,9 @@ namespace Morf {
         }
 
         std::sort(canonicalFaces.begin(), canonicalFaces.end(),
-                  [this](const std::vector<std::size_t>& a, const std::vector<std::size_t>& b) -> bool {
+                  [this](const CanonicalFace& first, const CanonicalFace& second) -> bool {
+                      const auto& a = first.indices;
+                      const auto& b = second.indices;
                       if (a.size() != b.size()) return a.size() < b.size();
                       for (std::size_t i = 0; i < a.size(); ++i) {
                           const auto& vA = vertices[a[i]];
@@ -43,8 +47,17 @@ namespace Morf {
                           if (vA[1] != vB[1]) return vA[1] < vB[1];
                           if (vA[2] != vB[2]) return vA[2] < vB[2];
                       }
-                      return false;
+                      // Order coincident occurrences by authored position. Cross-model equality still compares XYZ.
+                      return first.source < second.source;
                   });
         return canonicalFaces;
+    }
+
+    std::vector<std::vector<std::size_t>> PolygonMesh::getCanonicalForm() const {
+        auto canonicalFaces = getCanonicalFaces();
+        std::vector<std::vector<std::size_t>> indices;
+        indices.reserve(canonicalFaces.size());
+        for (auto& face : canonicalFaces) indices.push_back(std::move(face.indices));
+        return indices;
     }
 } // namespace Morf

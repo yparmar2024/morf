@@ -1,0 +1,25 @@
+# Verify usemtl state persists across object and group boundaries.
+mtllib materials.mtl
+v 0 0 0
+v 1 0 0
+v 0 1 0
+v 2 0 0
+v 3 0 0
+v 2 1 0
+v 4 0 0
+v 5 0 0
+v 4 1 0
+v 6 0 0
+v 7 0 0
+v 6 1 0
+usemtl red
+o first_object
+g group_a
+f 1 2 3
+g group_b
+f 4 5 6
+o second_object
+f 7 8 9
+usemtl blue
+g group_c
+f 10 11 12

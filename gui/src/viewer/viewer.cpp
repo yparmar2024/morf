@@ -26,7 +26,7 @@ namespace Morf {
                             camera_.target.z + dist * cosf(pitch) * sinf(yaw)};
     }
 
-    bool Viewer::run(ComparisonSession& session) {
+    bool Viewer::run(ComparisonSession& session, const MaterialPreview* preview) {
         ScopedPhase startup("Viewer startup (window and meshes)");
         SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_WINDOW_HIGHDPI);
         // macOS can shrink a display-sized window before Raylib installs its resize callback.
@@ -38,34 +38,31 @@ namespace Morf {
         rlDisableBackfaceCulling();
         SetTargetFPS(60);
 
-        MeshRenderer renderer;
         struct ViewerCleanup {
-                MeshRenderer& renderer;
-                ~ViewerCleanup() {
-                    renderer.unloadModels();
-                    CloseWindow();
-                }
-        } cleanup{renderer};
-        ViewerUi ui;
+                ~ViewerCleanup() { CloseWindow(); }
+        } cleanup;
+        MeshRenderer renderer(preview);
+        ViewerUi ui(preview != nullptr);
         renderer.createModels(session);
 
-        if (session.isResolved())
-            fitModel(renderer, false);
+        if (preview || session.isResolved())
+            fitModel(renderer, !session.isResolved(), preview != nullptr);
         else
             focusOnFace(session);
         startup.stop();
         PhaseTimings::reportStartup();
 
         bool exitRequested = false;
-        bool confirmExit = false;
+        ViewerUi::Dialog dialog = ViewerUi::Dialog::None;
         bool saveRequested = false;
         while (!exitRequested) {
             if (WindowShouldClose()) {
                 if (session.getMode() == "diff") break;
-                confirmExit = true;
+                dialog = dialog == ViewerUi::Dialog::GeometrySave ? ViewerUi::Dialog::None : ViewerUi::Dialog::Leave;
             }
-            if (ui.cameraEnabled(!session.isResolved(), confirmExit)) updateCamera();
-            if (!confirmExit && IsKeyPressed(KEY_F)) fitModel(renderer, !session.isResolved());
+            if (ui.cameraEnabled(!session.isResolved(), dialog != ViewerUi::Dialog::None)) updateCamera();
+            if (dialog == ViewerUi::Dialog::None && IsKeyPressed(KEY_F))
+                fitModel(renderer, !session.isResolved(), preview != nullptr);
 
             BeginDrawing();
 
@@ -111,7 +108,7 @@ namespace Morf {
             }
 
             using Action = ViewerUi::Action;
-            const auto action = ui.draw(session, confirmExit);
+            const auto action = ui.draw(session, dialog);
             EndDrawing();
 
             switch (action) {
@@ -121,17 +118,24 @@ namespace Morf {
                 break;
             case Action::SaveAndExit:
             case Action::Save:
+                if (preview && dialog != ViewerUi::Dialog::GeometrySave) {
+                    dialog = ViewerUi::Dialog::GeometrySave;
+                    break;
+                }
                 saveRequested = true;
                 exitRequested = true;
                 break;
             case Action::Leave:
-                confirmExit = true;
+                dialog = ViewerUi::Dialog::Leave;
                 break;
             case Action::KeepEditing:
-                confirmExit = false;
+                dialog = ViewerUi::Dialog::None;
+                break;
+            case Action::ToggleTints:
+                renderer.setShowTints(ui.toggleTints());
                 break;
             case Action::Fit:
-                fitModel(renderer, !session.isResolved());
+                fitModel(renderer, !session.isResolved(), preview != nullptr);
                 break;
             case Action::Previous:
                 session.prevConflict();
@@ -149,7 +153,7 @@ namespace Morf {
                     session.acceptTheirs();
                 renderer.createModels(session);
                 if (session.isResolved())
-                    fitModel(renderer, false);
+                    fitModel(renderer, false, preview != nullptr);
                 else
                     focusOnFace(session);
                 break;
@@ -161,12 +165,12 @@ namespace Morf {
         return saveRequested;
     }
 
-    void Viewer::fitModel(const MeshRenderer& renderer, bool split) {
+    void Viewer::fitModel(const MeshRenderer& renderer, bool split, bool preview) {
         const auto box = renderer.bounds();
         const float height = GetScreenHeight();
         const float width = GetScreenWidth() / (split ? 2.0f : 1.0f);
         const float margin = static_cast<float>(
-            std::max(ViewerUi::headerHeight, split ? ViewerUi::toolbarHeight : ViewerUi::footerHeight));
+            std::max(ViewerUi::headerHeightFor(preview), split ? ViewerUi::toolbarHeight : ViewerUi::footerHeight));
         if (!box) return;
         fitCameraToBounds(camera_, *box, width, height, margin);
     }

@@ -10,9 +10,11 @@
 namespace Morf {
     class MeshDiff {
         public:
-            static Delta computeDelta(const PolygonMesh& base, const PolygonMesh& target);
-            // Returns the base-to-ours and base-to-theirs deltas in that order.
+            static Delta computeDelta(const PolygonMesh& base, const PolygonMesh& target,
+                                      DeltaSources* sources = nullptr);
             static std::pair<Delta, Delta> computeMergeDeltas(const PolygonMesh& base, const PolygonMesh& ours,
-                                                              const PolygonMesh& theirs);
+                                                              const PolygonMesh& theirs,
+                                                              DeltaSources* ourSources = nullptr,
+                                                              DeltaSources* theirSources = nullptr);
     };
 } // namespace Morf

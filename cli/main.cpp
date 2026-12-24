@@ -39,6 +39,7 @@ int main(int argc, char* argv[]) {
     bool showTimings = false;
     bool benchmark = false;
     bool literalPaths = false;
+    std::string mtlPath;
     std::vector<std::string> paths;
     for (int i = 2; i < argc; ++i) {
         const std::string argument = argv[i];
@@ -46,7 +47,14 @@ int main(int argc, char* argv[]) {
             literalPaths = true;
         else if (!literalPaths && argument == "--timings")
             showTimings = true;
-        else if (!literalPaths && argument == "--benchmark") {
+        else if (!literalPaths && argument == "--mtl") {
+            if (subcommand == "init" || !mtlPath.empty() || i + 1 == argc || argv[i + 1][0] == '\0' ||
+                std::string(argv[i + 1]).rfind("--", 0) == 0) {
+                std::cerr << "Error: --mtl requires one library path for diff or merge.\n";
+                return help(subcommand);
+            }
+            mtlPath = argv[++i];
+        } else if (!literalPaths && argument == "--benchmark") {
             showTimings = true;
             benchmark = true;
         } else if (!literalPaths && (argument == "--help" || argument == "-h")) {
@@ -70,8 +78,8 @@ int main(int argc, char* argv[]) {
         }
         const auto resolvedPaths = inputs.resolve(paths);
         for (std::size_t i = 0; i < paths.size(); ++i) timings.addInput(paths[i], resolvedPaths[i]);
-        if (subcommand == "diff") return Morf::Diff::run(resolvedPaths[0], resolvedPaths[1], benchmark);
-        return Morf::Merge::run(resolvedPaths[0], resolvedPaths[1], resolvedPaths[2], paths[1], benchmark);
+        if (subcommand == "diff") return Morf::Diff::run(resolvedPaths[0], resolvedPaths[1], benchmark, mtlPath);
+        return Morf::Merge::run(resolvedPaths[0], resolvedPaths[1], resolvedPaths[2], paths[1], benchmark, mtlPath);
     } catch (const std::exception& e) {
         timings.markFailed();
         std::cerr << "Error: " << e.what() << '\n';
@@ -126,6 +134,7 @@ int help(const std::string& subcommand) {
                   << "  -h, --help    Show this help message\n"
                   << "  --timings     Report processing phases (available in Release builds)\n"
                   << "  --benchmark   Diff/merge processing only; no viewer or merge output\n"
+                  << "  --mtl <file>  Preview diffuse colors from one shared material library\n"
                   << "  --            Treat remaining arguments as file paths\n";
         return 0;
     } else if (subcommand == "init") {
@@ -134,14 +143,15 @@ int help(const std::string& subcommand) {
                   << "  morf init\n";
         return 1;
     } else if (subcommand == "diff") {
-        std::cerr << "Usage: morf diff [--timings | --benchmark] <baseFile> <targetFile>\n\n"
+        std::cerr << "Usage: morf diff [--timings | --benchmark] [--mtl <file>] <baseFile> <targetFile>\n\n"
                   << "Example:\n"
                   << "  morf diff old.obj new.obj\n";
         return 1;
     } else if (subcommand == "merge") {
-        std::cerr << "Usage: morf merge [--timings | --benchmark] <originalFile> <ourFile> <theirFile>\n\n"
-                  << "Example:\n"
-                  << "  morf merge base.obj ours.obj theirs.obj\n";
+        std::cerr
+            << "Usage: morf merge [--timings | --benchmark] [--mtl <file>] <originalFile> <ourFile> <theirFile>\n\n"
+            << "Example:\n"
+            << "  morf merge base.obj ours.obj theirs.obj\n";
         return 1;
     } else {
         std::cerr << "morf: '" << subcommand << "' is not a morf command. See 'morf --help'\n";

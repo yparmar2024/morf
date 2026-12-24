@@ -1,0 +1,9 @@
+# Unreferenced sibling MTL with inverted colors to detect stem-fallback bugs.
+newmtl dark
+Kd 1 1 1
+
+newmtl red
+Kd 0 0 1
+
+newmtl green
+Kd 1 0 0

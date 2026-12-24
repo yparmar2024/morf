@@ -38,6 +38,17 @@ morf --help                       Show command help
 
 `--benchmark` and `--timings` also work with `merge`. Benchmark mode does not save output. When an interactive merge is saved, **`OURS.obj` is overwritten**.
 
+### Preview OBJ materials
+
+```sh
+morf diff --mtl scene.mtl old.obj new.obj
+morf merge --mtl scene.mtl base.obj ours.obj theirs.obj
+```
+
+The viewer uses diffuse RGB colors from one shared MTL library for every input. Unassigned faces and faces without a usable color appear gray. Turn off **Geometry tints** to see the shaded material colors alone. Solid outlines mark additions and dashed outlines mark removals.
+
+The library is read-only. Saving a merge in this mode requires explicit confirmation because the geometry-only OBJ writer discards material library references and face assignments.
+
 ### Git LFS
 
 From the root of a Git repository (with Git LFS installed):

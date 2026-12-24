@@ -1,0 +1,14 @@
+# Variant of materials.obj with an unassigned face and an unresolved material name.
+mtllib materials.mtl
+o panels
+v 0 0 0
+v 1 0 0
+v 0 1 0
+v 3 0 0
+v 4 0 0
+v 3 1 0
+g left_panel
+f 1 2 3
+g right_panel
+usemtl missing
+f 4 5 6

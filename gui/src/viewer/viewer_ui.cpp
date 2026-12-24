@@ -44,7 +44,7 @@ namespace Morf {
         }
     } // namespace
 
-    ViewerUi::ViewerUi() : regular_(loadFont(false)), bold_(loadFont(true)) {}
+    ViewerUi::ViewerUi(bool preview) : regular_(loadFont(false)), bold_(loadFont(true)), preview_(preview) {}
 
     ViewerUi::~ViewerUi() {
         UnloadFont(regular_);
@@ -53,8 +53,8 @@ namespace Morf {
 
     bool ViewerUi::cameraEnabled(bool split, bool confirming) {
         const auto y = GetMousePosition().y;
-        const bool onUi =
-            confirming || y < headerHeight || y >= GetScreenHeight() - (split ? toolbarHeight : footerHeight);
+        const bool onUi = confirming || y < headerHeightFor(preview_) ||
+                          y >= GetScreenHeight() - (split ? toolbarHeight : footerHeight);
         if (!IsMouseButtonDown(MOUSE_BUTTON_LEFT) && !IsMouseButtonDown(MOUSE_BUTTON_RIGHT)) draggingUi_ = false;
         if (onUi && (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) || IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)))
             draggingUi_ = true;
@@ -81,8 +81,9 @@ namespace Morf {
         const int width = GetScreenWidth();
         const bool diff = session.getMode() == "diff";
         const bool ready = !diff && session.isResolved();
-        DrawRectangle(0, 0, width, headerHeight, panel);
-        DrawRectangle(0, headerHeight - 1, width, 1, line);
+        const int header = headerHeightFor(preview_);
+        DrawRectangle(0, 0, width, header, panel);
+        DrawRectangle(0, header - 1, width, 1, line);
         GuiDrawIcon(ICON_CUBE, 16, 14, 2, accent);
         label(bold_, "morf", 79, 29, 26, text, 56);
         DrawRectangle(121, 18, 1, 24, line);
@@ -134,13 +135,15 @@ namespace Morf {
             return;
         }
 
-        DrawRectangle(width / 2 - 1, headerHeight, 2, height - headerHeight - toolbarHeight, line);
+        const int header = headerHeightFor(preview_);
+        DrawRectangle(width / 2 - 1, header, 2, height - header - toolbarHeight, line);
         const bool left = static_cast<std::size_t>(session.getSelectedIndex()) <
                           session.getOurAddedIndices().size() + session.getOurRemovedIndices().size();
         auto side = [&](float x, const char* name, bool active) {
-            DrawRectangleRounded({x, 76, 90, 32}, 0.25f, 6, panel);
-            DrawCircle(static_cast<int>(x) + 15, 92, 4, active ? accent : line);
-            label(bold_, name, x + 54, 92, 17, active ? text : muted, 60);
+            const int centerY = header + 32;
+            DrawRectangleRounded({x, static_cast<float>(centerY - 16), 90, 32}, 0.25f, 6, panel);
+            DrawCircle(static_cast<int>(x) + 15, centerY, 4, active ? accent : line);
+            label(bold_, name, x + 54, centerY, 17, active ? text : muted, 60);
         };
         side(20, "Ours", left);
         side(cx + 20, "Theirs", !left);
@@ -158,11 +161,26 @@ namespace Morf {
         if (width >= 1024) label(regular_, hints, cx - 60, 30, 15, muted, width - 670);
     }
 
-    void ViewerUi::confirmation(bool resolved) {
+    void ViewerUi::previewControls() {
+        const Rectangle area{16, headerHeight + 1.0f, 328, 32};
+        button({area.x, area.y, 118, area.height}, Action::ToggleTints, showTints_ ? "Tints on" : "Tints off",
+               secondary);
+        label(regular_, "Solid added / Dashed removed", area.x + 222, area.y + 16, 14, muted, 194);
+    }
+
+    void ViewerUi::confirmation(bool resolved, Dialog dialog) {
         const float x = GetScreenWidth() / 2.0f;
         const float y = GetScreenHeight() / 2.0f;
         DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), Fade(BLACK, 0.6f));
         DrawRectangleRounded({x - 230, y - 90, 460, 180}, 0.14f, 8, panel);
+        if (dialog == Dialog::GeometrySave) {
+            label(bold_, "Overwrite OBJ?", x, y - 54, 23, text, 400);
+            label(regular_, "Saving will discard authored material references", x, y - 22, 17, muted, 418);
+            label(regular_, "and face assignments.", x, y, 17, muted, 418);
+            button({x - 142, y + 26, 126, 40}, Action::KeepEditing, "Keep Editing", secondary);
+            button({x + 16, y + 26, 126, 40}, Action::Save, "Overwrite", primary);
+            return;
+        }
         label(bold_, "Leave merge?", x, y - 54, 23, text, 400);
         label(regular_,
               resolved ? "Save the merged model before leaving?" : "Unresolved conflicts remain. Discard this merge?",
@@ -173,13 +191,14 @@ namespace Morf {
                resolved ? secondary : primary);
     }
 
-    ViewerUi::Action ViewerUi::draw(const ComparisonSession& session, bool confirming) {
+    ViewerUi::Action ViewerUi::draw(const ComparisonSession& session, Dialog dialog) {
         const bool wasHovering = hovered_ != Action::None;
         hovered_ = Action::None;
-        modal_ = confirming;
+        modal_ = dialog != Dialog::None;
         header(session);
         toolbar(session);
-        if (confirming) confirmation(session.isResolved());
+        if (preview_) previewControls();
+        if (modal_) confirmation(session.isResolved(), dialog);
         const bool hovering = hovered_ != Action::None;
         if (hovering != wasHovering) SetMouseCursor(hovering ? MOUSE_CURSOR_POINTING_HAND : MOUSE_CURSOR_DEFAULT);
 
