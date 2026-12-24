@@ -20,9 +20,9 @@ namespace Morf {
 
         private:
             struct FaceList : Faces {
-                    void append(const FaceList& from, std::size_t index);
+                    void take(FaceList& from, std::size_t index);
                     void erase(std::size_t index);
-                    void clear();
+                    void reserve(std::size_t capacity, bool trackSources);
                     bool empty() const { return indices.empty(); }
                     std::size_t size() const { return indices.size(); }
                     const std::vector<std::size_t>& operator[](std::size_t index) const { return indices[index]; }
