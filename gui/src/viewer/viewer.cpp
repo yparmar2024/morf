@@ -151,7 +151,10 @@ namespace Morf {
                 else
                     session.acceptTheirs();
                 renderer.createModels(session);
-                focusOnFace(session);
+                if (session.isResolved())
+                    fitModel(renderer, false);
+                else
+                    focusOnFace(session);
                 break;
             case Action::None:
                 break;
