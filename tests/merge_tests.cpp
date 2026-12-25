@@ -477,6 +477,20 @@ TEST_CASE("Whole-section rename inference skips ambiguous section layouts", "[ob
         while (!merge.session.isResolved()) merge.session.acceptTheirs();
     };
 
+    SECTION("coincident sections reordered on the other side") {
+        const auto base = parseMesh(points + "o first\ng first\nf 1 2 3\no second\ng second\nf 1 2 3\n");
+        const auto ours = parseMesh(points + "o second\ng second\nf 1 2 3\no first\ng first\nf 1 2 3\n");
+        const auto theirs = parseMesh(movedFirst + "o first\ng first\nf 1 2 3\no second\ng second\nf 1 2 3\n");
+        TrackedMergeCase merge(base, ours, theirs);
+        acceptTheirs(merge);
+        const auto saved = savedMerge(merge);
+        const auto first = saved.find("o first\ng first\n");
+        const auto second = saved.find("o second\ng second\n");
+        REQUIRE(first != std::string::npos);
+        REQUIRE(second != std::string::npos);
+        REQUIRE(first < second);
+    }
+
     SECTION("duplicate object declaration names") {
         const auto base = parseMesh(points + second + "o part\nf 1 2 3\no other\nf 4 5 6\no part\nf 1 3 2\n");
         const auto ours = parseMesh(points + second + "o renamed\nf 1 2 3\no other\nf 4 5 6\no part\nf 1 3 2\n");
