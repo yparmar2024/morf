@@ -75,9 +75,7 @@ namespace Morf {
                 std::vector<bool> usedBase(base.getFaces().size(), false);
                 std::vector<bool> usedOurs(ours.getFaces().size(), false);
                 std::vector<bool> usedTheirs(theirs.getFaces().size(), false);
-                std::unordered_map<Corners, SlotGroup, CornerHash> commonByKey;
                 std::unordered_map<Corners, SlotGroup, CornerHash> oursByKey;
-                commonByKey.reserve(common.sources.size());
                 oursByKey.reserve(ourAdds.sources.size());
 
                 auto anchor = [&](const ComparisonSession::Faces& bucket, const PolygonMesh& mesh,
@@ -94,7 +92,7 @@ namespace Morf {
                         slots.push_back(match);
                     }
                 };
-                anchor(common, base, usedBase, &Match::base, &commonByKey);
+                anchor(common, base, usedBase, &Match::base, nullptr);
                 anchor(ourAdds, ours, usedOurs, &Match::ours, &oursByKey);
                 anchor(theirAdds, theirs, usedTheirs, &Match::theirs, nullptr);
 
@@ -109,7 +107,6 @@ namespace Morf {
                         }
                     }
                 };
-                sortSlots(commonByKey, &Match::base);
                 sortSlots(oursByKey, &Match::ours);
 
                 auto attachUnclaimed = [&](const PolygonMesh& mesh, const std::vector<bool>& used,
@@ -185,6 +182,11 @@ namespace Morf {
                         }
                     }
                 } else {
+                    std::unordered_map<Corners, SlotGroup, CornerHash> commonByKey;
+                    commonByKey.reserve(common.sources.size());
+                    for (std::size_t slot = 0; slot < common.sources.size(); ++slot)
+                        commonByKey[identify(base, base.getFaces()[slots[slot].base])].slots.push_back(slot);
+                    sortSlots(commonByKey, &Match::base);
                     attachUnclaimed(ours, usedOurs, &Match::ours, commonByKey, nullptr);
                     attachUnclaimed(theirs, usedTheirs, &Match::theirs, commonByKey, &oursByKey);
                 }

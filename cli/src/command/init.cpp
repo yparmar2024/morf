@@ -1,8 +1,7 @@
-// morf - cli/src/command/diff.cpp
+// morf - cli/src/command/init.cpp
 #include "command/init.hpp"
 #include "io/process.hpp"
 
-#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>

@@ -6,8 +6,6 @@
 #include "morf/io/temporary_file.hpp"
 #include "morf/performance/timing.hpp"
 
-#include <cstdio>
-#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
