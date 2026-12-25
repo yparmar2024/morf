@@ -2,6 +2,7 @@
 #include "morf/formats/obj/material_preview.hpp"
 #include "morf/formats/obj/obj_model.hpp"
 
+#include <algorithm>
 #include <limits>
 #include <ostream>
 #include <unordered_map>
@@ -52,12 +53,38 @@ namespace Morf {
         result.pool.reserve(textureVertices.size());
         for (const auto& vt : textureVertices) result.pool.push_back({vt.u, vt.v});
 
+        const auto& vertices = model.getVertices();
         result.offsets.reserve(faceCount + 1);
         result.cornerVtIndices.reserve(cornerCount);
         result.offsets.push_back(0);
         for (const auto& object : model.getObjects()) {
             for (const auto& face : object.faces) {
-                for (const auto& corner : face.vertexData) result.cornerVtIndices.push_back(corner.vtIdx);
+                const auto& corners = face.vertexData;
+                std::size_t start = 0;
+                if (!corners.empty() && !vertices.empty()) {
+                    bool validVerts = true;
+                    for (const auto& corner : corners) {
+                        if (corner.vIdx < 0 || static_cast<std::size_t>(corner.vIdx) >= vertices.size()) {
+                            validVerts = false;
+                            break;
+                        }
+                    }
+                    if (validVerts) {
+                        // Match PolygonMesh::getCanonicalFaces() cyclic rotation so corner UVs
+                        // stay aligned with canonicalized Delta/ComparisonSession face contours.
+                        auto minIter = std::min_element(corners.begin(), corners.end(),
+                                                        [&vertices](const VertexData& a, const VertexData& b) {
+                                                            const auto& vA = vertices[static_cast<std::size_t>(a.vIdx)];
+                                                            const auto& vB = vertices[static_cast<std::size_t>(b.vIdx)];
+                                                            if (vA.x != vB.x) return vA.x < vB.x;
+                                                            if (vA.y != vB.y) return vA.y < vB.y;
+                                                            return vA.z < vB.z;
+                                                        });
+                        start = static_cast<std::size_t>(minIter - corners.begin());
+                    }
+                }
+                for (std::size_t i = 0; i < corners.size(); ++i)
+                    result.cornerVtIndices.push_back(corners[(start + i) % corners.size()].vtIdx);
                 result.offsets.push_back(result.cornerVtIndices.size());
             }
         }

@@ -314,3 +314,44 @@ TEST_CASE("Preview carries OBJ face-corner UVs across seams, negative indices, m
     const auto withoutSources = MeshDiff::computeDelta(plain, plain);
     sameGeometry(withSources, withoutSources);
 }
+
+TEST_CASE("Preview rotates face-corner UVs to match canonical face vertex order", "[mtl-preview]") {
+    Test::Workspace work;
+    // Quad authored starting at (1, 1, 0), so canonicalization rotates it by 2 to start at (-1, -1, 0).
+    const auto objPath = work.write("rotated.obj", "v 1 1 0\n"
+                                                   "v -1 1 0\n"
+                                                   "v -1 -1 0\n"
+                                                   "v 1 -1 0\n"
+                                                   "vt 1.0 1.0\n"
+                                                   "vt 0.0 1.0\n"
+                                                   "vt 0.0 0.0\n"
+                                                   "vt 1.0 0.0\n"
+                                                   "usemtl texmat\n"
+                                                   "f 1/1 2/2 3/3 4/4\n");
+    const auto mtlPath = work.write("rotated.mtl", "newmtl texmat\n"
+                                                   "map_Kd quad.png\n");
+
+    MaterialPreview::FaceNames names;
+    MaterialPreview::FaceTexCoordsBySide texCoords;
+    std::ostringstream warnings;
+    const auto parsed = ObjIO::parse(objPath.string(), warnings, &names[0]);
+    texCoords[0] = extractFaceTexCoords(parsed);
+    const auto mesh = ObjIO::convert(parsed);
+    const auto delta = MeshDiff::computeDelta(mesh, mesh);
+    REQUIRE(delta.common.size() == 1);
+
+    const auto library = readMaterialLibrary(mtlPath);
+    MaterialPreview preview(library, names, {}, warnings);
+    preview.setFaceTexCoords(std::move(texCoords));
+    REQUIRE(warnings.str().empty());
+    REQUIRE(preview.hasFaceTexCoords(ModelSide::Base, 0));
+
+    // Canonical vertex 0 is (-1, -1, 0) -> (0, 0); 1 is (1, -1, 0) -> (1, 0);
+    // 2 is (1, 1, 0) -> (1, 1); 3 is (-1, 1, 0) -> (0, 1).
+    const std::array<std::pair<float, float>, 4> expected{{{0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}, {0.0f, 1.0f}}};
+    for (std::size_t k = 0; k < 4; ++k) {
+        const auto uv = preview.faceTexCoords(ModelSide::Base).corner(0, k);
+        REQUIRE(uv.u == Catch::Approx(expected[k].first));
+        REQUIRE(uv.v == Catch::Approx(expected[k].second));
+    }
+}

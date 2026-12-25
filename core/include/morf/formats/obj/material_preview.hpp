@@ -22,6 +22,8 @@ namespace Morf {
 
     struct FaceTexCoords {
             // 1-to-1 with accepted OBJ faces in conversion order.
+            // Corners are cyclically rotated to match PolygonMesh::getCanonicalFaces()
+            // (starting at the lexicographically smallest XYZ vertex).
             // Face i spans cornerVtIndices[offsets[i] .. offsets[i + 1]).
             // An entry of -1 indicates the face corner had no vt coordinate.
             std::vector<TexCoord> pool;
