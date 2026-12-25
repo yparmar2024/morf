@@ -75,7 +75,9 @@ namespace Morf {
                               const std::vector<const Texture2D*>& faceTextures = {},
                               const std::vector<MaterialPreview::FaceRef>& faceSources = {},
                               const MaterialPreview* preview = nullptr, std::size_t start = 0,
-                              std::size_t end = std::numeric_limits<std::size_t>::max()) {
+                              std::size_t end = std::numeric_limits<std::size_t>::max(),
+                              std::vector<const Texture2D*>* outTextureOrder = nullptr) {
+        if (outTextureOrder) outTextureOrder->clear();
         end = std::min(end, indices.size());
         if (start >= end) return {0};
         const std::size_t faceCount = end - start;
@@ -353,6 +355,10 @@ namespace Morf {
         }
 
         for (std::size_t i = 0; i < meshes.size(); ++i) model.meshMaterial[i] = meshMaterialIndices[i];
+        if (outTextureOrder) {
+            outTextureOrder->reserve(buckets.size());
+            for (const auto& bucket : buckets) outTextureOrder->push_back(bucket.texture);
+        }
 
         cleanup.transferred = true;
         return model;
@@ -541,8 +547,8 @@ namespace Morf {
             defaultColor = {255, 0, 0, 180};
         }
 
-        group.model =
-            buildModel(vertices, faces.indices, defaultColor, colors, textures, sources, preview_, start, end);
+        group.model = buildModel(vertices, faces.indices, defaultColor, colors, textures, sources, preview_, start, end,
+                                 &group.textureOrder);
         if (preview_ || change == Change::None) {
             for (int i = 0; i < group.model.materialCount; ++i) group.model.materials[i].shader = lighting_;
         }
@@ -608,8 +614,8 @@ namespace Morf {
         const auto& theirBaseFaces = session.getTheirBaseFaces();
         const bool resolved = session.isResolved();
 
-        if (!hasCache_ || cachedSessionId_ != session.getSessionId() || (preview_ && cachedResolved_ && !resolved) ||
-            ourCommon_.prefixCount > ourBaseFaces.indices.size() ||
+        if (!hasCache_ || cachedSessionId_ == 0 || cachedSessionId_ != session.getSessionId() ||
+            (preview_ && cachedResolved_ && !resolved) || ourCommon_.prefixCount > ourBaseFaces.indices.size() ||
             theirCommon_.prefixCount > theirBaseFaces.indices.size() ||
             (preview_ && !cachedResolved_ ? (leftBaseCommon_.prefixCount > commonFaces.indices.size() ||
                                              rightBaseCommon_.prefixCount > commonFaces.indices.size())
@@ -734,22 +740,64 @@ namespace Morf {
         return bounds;
     }
 
+    void MeshRenderer::setChangeTint(Change change) const {
+        if (!preview_) return;
+        float tint[4]{};
+        if (showTints_ && change == Change::Added) {
+            tint[1] = 1.0f;
+            tint[2] = 0.2f;
+            tint[3] = 0.45f;
+        } else if (showTints_ && change == Change::Removed) {
+            tint[0] = 1.0f;
+            tint[1] = 0.1f;
+            tint[3] = 0.45f;
+        }
+        SetShaderValue(lighting_, tintLocation_, tint, SHADER_UNIFORM_VEC4);
+    }
+
     void MeshRenderer::drawGroup(const RenderGroup& group, Change change) const {
         if (group.model.meshCount == 0) return;
-        if (preview_) {
-            float tint[4]{};
-            if (showTints_ && change == Change::Added) {
-                tint[1] = 1.0f;
-                tint[2] = 0.2f;
-                tint[3] = 0.45f;
-            } else if (showTints_ && change == Change::Removed) {
-                tint[0] = 1.0f;
-                tint[1] = 0.1f;
-                tint[3] = 0.45f;
-            }
-            SetShaderValue(lighting_, tintLocation_, tint, SHADER_UNIFORM_VEC4);
-        }
+        setChangeTint(change);
         DrawModel(group.model, {0, 0, 0}, 1.0f, WHITE);
+    }
+
+    void MeshRenderer::drawCachedGroup(const CachedCommonGroup& group, Change change) const {
+        if (group.delta.model.meshCount == 0) {
+            drawGroup(group.primary, change);
+            return;
+        }
+        if (group.primary.model.meshCount == 0) {
+            drawGroup(group.delta, change);
+            return;
+        }
+
+        setChangeTint(change);
+        const auto drawMaterial = [](const ::Model& model, int matIdx) {
+            for (int i = 0; i < model.meshCount; ++i) {
+                if (model.meshMaterial[i] == matIdx) {
+                    DrawMesh(model.meshes[i], model.materials[matIdx], model.transform);
+                }
+            }
+        };
+
+        const auto& primaryOrder = group.primary.textureOrder;
+        const auto& deltaOrder = group.delta.textureOrder;
+        for (int pIdx = 0; pIdx < static_cast<int>(primaryOrder.size()); ++pIdx) {
+            const Texture2D* tex = primaryOrder[static_cast<std::size_t>(pIdx)];
+            drawMaterial(group.primary.model, pIdx);
+            for (int dIdx = 0; dIdx < static_cast<int>(deltaOrder.size()); ++dIdx) {
+                if (deltaOrder[static_cast<std::size_t>(dIdx)] == tex) {
+                    drawMaterial(group.delta.model, dIdx);
+                    break;
+                }
+            }
+        }
+        for (int dIdx = 0; dIdx < static_cast<int>(deltaOrder.size()); ++dIdx) {
+            const Texture2D* tex = deltaOrder[static_cast<std::size_t>(dIdx)];
+            if (std::find(primaryOrder.begin(), primaryOrder.end(), tex) == primaryOrder.end()) {
+                drawMaterial(group.delta.model, dIdx);
+            }
+        }
     }
 
     void MeshRenderer::drawOutline(const RenderGroup& group) const {
@@ -767,12 +815,9 @@ namespace Morf {
     }
 
     void MeshRenderer::drawFullView() const {
-        drawGroup(baseCommon_.primary);
-        drawGroup(baseCommon_.delta);
-        drawGroup(ourCommon_.primary, Change::Added);
-        drawGroup(ourCommon_.delta, Change::Added);
-        drawGroup(theirCommon_.primary, Change::Added);
-        drawGroup(theirCommon_.delta, Change::Added);
+        drawCachedGroup(baseCommon_);
+        drawCachedGroup(ourCommon_, Change::Added);
+        drawCachedGroup(theirCommon_, Change::Added);
 
         BeginBlendMode(BLEND_ALPHA);
         drawGroup(ourAdds_, Change::Added);
@@ -785,11 +830,8 @@ namespace Morf {
     }
 
     void MeshRenderer::drawLeftView() const {
-        const auto& base = preview_ ? leftBaseCommon_ : baseCommon_;
-        drawGroup(base.primary);
-        drawGroup(base.delta);
-        drawGroup(ourCommon_.primary, Change::Added);
-        drawGroup(ourCommon_.delta, Change::Added);
+        drawCachedGroup(preview_ ? leftBaseCommon_ : baseCommon_);
+        drawCachedGroup(ourCommon_, Change::Added);
 
         BeginBlendMode(BLEND_ALPHA);
         drawGroup(ourAdds_, Change::Added);
@@ -799,11 +841,8 @@ namespace Morf {
     }
 
     void MeshRenderer::drawRightView() const {
-        const auto& base = preview_ ? rightBaseCommon_ : baseCommon_;
-        drawGroup(base.primary);
-        drawGroup(base.delta);
-        drawGroup(theirCommon_.primary, Change::Added);
-        drawGroup(theirCommon_.delta, Change::Added);
+        drawCachedGroup(preview_ ? rightBaseCommon_ : baseCommon_);
+        drawCachedGroup(theirCommon_, Change::Added);
 
         BeginBlendMode(BLEND_ALPHA);
         drawGroup(theirAdds_, Change::Added);

@@ -1064,3 +1064,32 @@ TEST_CASE("ComparisonSession revisions identify only mutated face buckets across
     expectOnlyChanged(before, mTheirs.session.getFaceRevisions(), {ComparisonSession::FaceBucket::TheirRemoves});
     REQUIRE(mTheirs.session.isResolved());
 }
+
+TEST_CASE("ComparisonSession copies receive distinct cache identities and moves invalidate source", "[merge]") {
+    PolygonMesh base, ours, theirs;
+    appendFace(base, axisTri(0, 0.0f, 1.0f, 0.0f, 1.0f));
+    appendFace(base, axisTri(0, 10.0f, 11.0f, 0.0f, 1.0f));
+    appendFace(ours, axisTri(0, 10.0f, 11.0f, 0.0f, 1.0f));
+    appendFace(ours, axisTri(0, 10.25f, 11.25f, 0.0f, 1.0f));
+    appendFace(theirs, axisTri(0, 0.0f, 1.0f, 0.0f, 1.0f));
+    appendFace(theirs, axisTri(0, 0.25f, 1.25f, 0.0f, 1.0f));
+
+    TrackedMergeCase merge(std::move(base), std::move(ours), std::move(theirs));
+    const auto origId = merge.session.getSessionId();
+    ComparisonSession copy(merge.session);
+    REQUIRE(copy.getSessionId() != 0);
+    REQUIRE(copy.getSessionId() != origId);
+    for (auto rev : copy.getFaceRevisions()) REQUIRE(rev == 0);
+
+    // Divergent choices on the same starting conflict bucket keep independent IDs and revisions.
+    merge.session.acceptOurs();
+    copy.acceptTheirs();
+    REQUIRE(merge.session.getOurBaseFaces().indices.size() == 1);
+    REQUIRE(copy.getOurBaseFaces().indices.empty());
+    REQUIRE(merge.session.getSessionId() != copy.getSessionId());
+
+    const auto copyId = copy.getSessionId();
+    ComparisonSession moved(std::move(copy));
+    REQUIRE(moved.getSessionId() == copyId);
+    REQUIRE(copy.getSessionId() == 0);
+}

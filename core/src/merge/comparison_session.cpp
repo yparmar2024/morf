@@ -413,6 +413,24 @@ namespace Morf {
         for (auto& rev : revisions_) ++rev;
     }
 
+    ComparisonSession::ComparisonSession(const ComparisonSession& other)
+        : baseVertices_(other.baseVertices_), leftVertices_(other.leftVertices_), rightVertices_(other.rightVertices_),
+          inactiveBaseIndices_(other.inactiveBaseIndices_), inactiveLeftIndices_(other.inactiveLeftIndices_),
+          inactiveRightIndices_(other.inactiveRightIndices_), activeLeftAdds_(other.activeLeftAdds_),
+          activeLeftRemoves_(other.activeLeftRemoves_), activeRightAdds_(other.activeRightAdds_),
+          activeRightRemoves_(other.activeRightRemoves_), mode_(other.mode_),
+          sessionId_(nextSessionId.fetch_add(1, std::memory_order_relaxed)), revisions_{}, selected_(other.selected_) {}
+
+    ComparisonSession::ComparisonSession(ComparisonSession&& other) noexcept
+        : baseVertices_(other.baseVertices_), leftVertices_(other.leftVertices_), rightVertices_(other.rightVertices_),
+          inactiveBaseIndices_(std::move(other.inactiveBaseIndices_)),
+          inactiveLeftIndices_(std::move(other.inactiveLeftIndices_)),
+          inactiveRightIndices_(std::move(other.inactiveRightIndices_)),
+          activeLeftAdds_(std::move(other.activeLeftAdds_)), activeLeftRemoves_(std::move(other.activeLeftRemoves_)),
+          activeRightAdds_(std::move(other.activeRightAdds_)),
+          activeRightRemoves_(std::move(other.activeRightRemoves_)), mode_(other.mode_),
+          sessionId_(std::exchange(other.sessionId_, 0)), revisions_(other.revisions_), selected_(other.selected_) {}
+
     int ComparisonSession::getTotalConflicts() const {
         return activeLeftAdds_.size() + activeLeftRemoves_.size() + activeRightAdds_.size() +
                activeRightRemoves_.size();

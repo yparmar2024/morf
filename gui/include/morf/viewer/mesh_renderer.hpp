@@ -23,6 +23,7 @@ namespace Morf {
             struct RenderGroup {
                     ::Model model{};
                     std::vector<Vector3> outline;
+                    std::vector<const Texture2D*> textureOrder;
                     std::optional<BoundingBox> bounds;
             };
 
@@ -61,7 +62,9 @@ namespace Morf {
             void unloadTextures();
             void unloadModels();
             void initLighting();
+            void setChangeTint(Change change) const;
             void drawGroup(const RenderGroup& group, Change change = Change::None) const;
+            void drawCachedGroup(const CachedCommonGroup& group, Change change = Change::None) const;
             void drawOutline(const RenderGroup& group) const;
             void drawOutlines(const CachedCommonGroup& accepted, const RenderGroup& added,
                               const RenderGroup& removed) const;

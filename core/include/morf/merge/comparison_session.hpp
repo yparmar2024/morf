@@ -67,6 +67,8 @@ namespace Morf {
             ComparisonSession(const std::array<const std::vector<std::array<float, 3>>*, 3>& verticePtrs,
                               const std::array<const std::vector<std::vector<std::size_t>>*, 6>& indicePtrs,
                               const std::string& mode, const std::array<const DeltaSources*, 2>& sources = {});
+            ComparisonSession(const ComparisonSession& other);
+            ComparisonSession(ComparisonSession&& other) noexcept;
             void autoMerge();
 
             int getTotalConflicts() const;
