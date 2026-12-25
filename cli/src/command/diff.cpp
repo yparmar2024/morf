@@ -28,17 +28,23 @@ namespace Morf {
         }
 
         const bool hasPreview = libraries.hasAny();
+        const bool hasTextures = libraries.hasAnyDiffuseMaps();
         MaterialPreview::FaceNames names;
+        MaterialPreview::FaceTexCoordsBySide texCoords;
         const std::array<std::vector<std::string>*, 2> faceNames = {hasPreview ? &names[0] : nullptr,
                                                                     hasPreview ? &names[2] : nullptr};
-        const auto [baseModel, targetModel] =
-            loadObjModels(std::array{baseFilePath, targetFilePath}, {"Base model", "Target model"}, faceNames);
+        const std::array<FaceTexCoords*, 2> faceTexCoords = {hasTextures ? &texCoords[0] : nullptr,
+                                                             hasTextures ? &texCoords[2] : nullptr};
+        const auto [baseModel, targetModel] = loadObjModels(
+            std::array{baseFilePath, targetFilePath}, {"Base model", "Target model"}, faceNames, faceTexCoords);
         DeltaSources sources;
         auto* tracked = hasPreview ? &sources : nullptr;
         Delta delta = MeshDiff::computeDelta(baseModel, targetModel, tracked);
         std::optional<MaterialPreview> preview;
-        if (hasPreview)
+        if (hasPreview) {
             preview.emplace(libraries.bySide, names, std::array<const DeltaSources*, 2>{nullptr, tracked}, std::cerr);
+            if (hasTextures) preview->setFaceTexCoords(std::move(texCoords));
+        }
 
         Viewer viewer;
         const std::array<const std::vector<std::array<float, 3>>*, 3> verticePtrs = {

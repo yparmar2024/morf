@@ -2,8 +2,10 @@
 #include "morf/formats/obj/material_preview.hpp"
 #include "morf/formats/obj/obj_io.hpp"
 #include "morf/merge/comparison_session.hpp"
+#include "test_support.hpp"
 
 #include <algorithm>
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <filesystem>
 #include <sstream>
@@ -230,4 +232,85 @@ TEST_CASE("Per-side libraries apply distinct palettes and keep missing sides neu
     for (std::size_t pos = diagnostic.find("'red'"); pos != std::string::npos; pos = diagnostic.find("'red'", pos + 1))
         ++redWarnings;
     REQUIRE(redWarnings == 2);
+}
+
+TEST_CASE("Preview carries OBJ face-corner UVs across seams, negative indices, missing UVs, and n-gons",
+          "[mtl-preview]") {
+    Test::Workspace work;
+    const auto objPath = work.write("uvs.obj", "v 0 0 0\n"
+                                               "v 1 0 0\n"
+                                               "v 1 1 0\n"
+                                               "v 0 1 0\n"
+                                               "v 2 0 0\n"
+                                               "v 2 1 0\n"
+                                               "v 0.5 1.5 0\n"
+                                               "vt 0.0 0.0\n"
+                                               "vt 0.5 0.0\n"
+                                               "vt 0.5 1.0\n"
+                                               "vt 0.0 1.0\n"
+                                               "vt 1.0 0.0\n"
+                                               "vt 1.0 1.0\n"
+                                               "vt 0.25 0.75\n"
+                                               "vn 0 0 1\n"
+                                               "usemtl texmat\n"
+                                               // Face 0: quad with v/vt/vn
+                                               "f 1/1/1 2/2/1 3/3/1 4/4/1\n"
+                                               // Face 1: seam shares v2/v3 with different vt using negative indices
+                                               "f 2/-3/1 5/-3/1 6/-2/1 3/-2/1\n"
+                                               // Face 2: missing UVs (v//vn)
+                                               "f 1//1 2//1 3//1\n"
+                                               // Face 3: partial UVs (only 2 corners have vt)
+                                               "f 1/1 2 3/3\n"
+                                               // Face 4: pentagon n-gon with full UVs
+                                               "f 1/1 2/2 3/3 7/7 4/4\n");
+    const auto mtlPath = work.write("uvs.mtl", "newmtl texmat\n"
+                                               "map_Kd albedo.png\n");
+
+    MaterialPreview::FaceNames names;
+    MaterialPreview::FaceTexCoordsBySide texCoords;
+    std::ostringstream warnings;
+    const auto parsed = ObjIO::parse(objPath.string(), warnings, &names[0]);
+    texCoords[0] = extractFaceTexCoords(parsed);
+    const auto mesh = ObjIO::convert(parsed);
+    REQUIRE(mesh.getFaces().size() == 5);
+    REQUIRE(texCoords[0].faceCount() == 5);
+
+    const auto library = readMaterialLibrary(mtlPath);
+    REQUIRE(library.warnings.empty());
+    MaterialPreview preview(library, names, {}, warnings);
+    preview.setFaceTexCoords(std::move(texCoords));
+    REQUIRE(warnings.str().empty());
+    REQUIRE(preview.hasAnyDiffuseMaps());
+    REQUIRE(preview.diffuseMap(ModelSide::Base, 0) != nullptr);
+    REQUIRE(*preview.diffuseMap(ModelSide::Base, 0) == (work.path("albedo.png")).lexically_normal());
+
+    // Face 0: v/vt/vn full UVs
+    REQUIRE(preview.hasFaceTexCoords(ModelSide::Base, 0));
+    REQUIRE(preview.faceTexCoords(ModelSide::Base).corner(0, 2).u == Catch::Approx(0.5f));
+    REQUIRE(preview.faceTexCoords(ModelSide::Base).corner(0, 2).v == Catch::Approx(1.0f));
+
+    // Face 1: negative indices resolved cleanly and differ from face 0 at shared vertices
+    REQUIRE(preview.hasFaceTexCoords(ModelSide::Base, 1));
+    REQUIRE(preview.faceTexCoords(ModelSide::Base).corner(1, 0).u == Catch::Approx(1.0f));
+    REQUIRE(preview.faceTexCoords(ModelSide::Base).corner(1, 0).v == Catch::Approx(0.0f));
+    REQUIRE(preview.faceTexCoords(ModelSide::Base).corner(1, 2).u == Catch::Approx(1.0f));
+    REQUIRE(preview.faceTexCoords(ModelSide::Base).corner(1, 2).v == Catch::Approx(1.0f));
+
+    // Face 2 & 3: absent or partial UVs report false
+    REQUIRE_FALSE(preview.hasFaceTexCoords(ModelSide::Base, 2));
+    REQUIRE_FALSE(preview.hasFaceTexCoords(ModelSide::Base, 3));
+
+    // Face 4: pentagon preserves all 5 corner UVs
+    REQUIRE(preview.hasFaceTexCoords(ModelSide::Base, 4));
+    REQUIRE(preview.faceTexCoords(ModelSide::Base).cornerCount(4) == 5);
+    REQUIRE(preview.faceTexCoords(ModelSide::Base).corner(4, 3).u == Catch::Approx(0.25f));
+    REQUIRE(preview.faceTexCoords(ModelSide::Base).corner(4, 3).v == Catch::Approx(0.75f));
+
+    // Geometry diff is unaffected by preview UV extraction
+    std::ostringstream plainWarnings;
+    const auto plain = ObjIO::convert(ObjIO::parse(objPath.string(), plainWarnings));
+    DeltaSources sources;
+    const auto withSources = MeshDiff::computeDelta(mesh, plain, &sources);
+    const auto withoutSources = MeshDiff::computeDelta(plain, plain);
+    sameGeometry(withSources, withoutSources);
 }

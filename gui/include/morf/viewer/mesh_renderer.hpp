@@ -5,7 +5,10 @@
 #include "morf/merge/comparison_session.hpp"
 #include "raylib.h"
 
+#include <filesystem>
 #include <optional>
+#include <string>
+#include <unordered_map>
 
 namespace Morf {
     class MaterialPreview;
@@ -24,12 +27,15 @@ namespace Morf {
             RenderGroup ourAdds_, ourRemoves_, theirAdds_, theirRemoves_;
 
             const MaterialPreview* preview_;
+            std::unordered_map<std::string, std::optional<Texture2D>> textureCache_;
             Shader lighting_{};
             std::optional<BoundingBox> bounds_;
             int tintLocation_ = -1;
             bool showTints_ = true;
 
             std::optional<BoundingBox> computeBounds() const;
+            const Texture2D* loadTexture(const std::filesystem::path& path);
+            void unloadTextures();
             void unloadModels();
             void initLighting();
             void drawGroup(const RenderGroup& group, Change change = Change::None) const;

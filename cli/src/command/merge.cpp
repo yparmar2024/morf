@@ -52,12 +52,17 @@ namespace Morf {
         if (!benchmark) checkPreviewOutput(libraries.paths, outputPath);
 
         const bool hasPreview = libraries.hasAny();
+        const bool hasTextures = libraries.hasAnyDiffuseMaps();
         MaterialPreview::FaceNames names;
+        MaterialPreview::FaceTexCoordsBySide texCoords;
         const std::array<std::vector<std::string>*, 3> faceNames = {
             hasPreview ? &names[0] : nullptr, hasPreview ? &names[1] : nullptr, hasPreview ? &names[2] : nullptr};
+        const std::array<FaceTexCoords*, 3> faceTexCoords = {
+            hasTextures ? &texCoords[0] : nullptr, hasTextures ? &texCoords[1] : nullptr,
+            hasTextures ? &texCoords[2] : nullptr};
         const auto [baseModel, ourModel, theirModel] =
             loadObjModels(std::array{baseFilePath, ourFilePath, theirFilePath},
-                          {"Base model", "Our model", "Their model"}, faceNames);
+                          {"Base model", "Our model", "Their model"}, faceNames, faceTexCoords);
         const bool trackSources = hasPreview || !benchmark;
         DeltaSources ourSources, theirSources;
         const std::array<const DeltaSources*, 2> tracked = {trackSources ? &ourSources : nullptr,
@@ -66,7 +71,10 @@ namespace Morf {
             MeshDiff::computeMergeDeltas(baseModel, ourModel, theirModel, trackSources ? &ourSources : nullptr,
                                          trackSources ? &theirSources : nullptr);
         std::optional<MaterialPreview> preview;
-        if (hasPreview) preview.emplace(libraries.bySide, names, tracked, std::cerr);
+        if (hasPreview) {
+            preview.emplace(libraries.bySide, names, tracked, std::cerr);
+            if (hasTextures) preview->setFaceTexCoords(std::move(texCoords));
+        }
 
         Viewer viewer;
         const std::array<const std::vector<std::array<float, 3>>*, 3> verticePtrs = {

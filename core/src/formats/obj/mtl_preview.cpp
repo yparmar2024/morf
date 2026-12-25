@@ -118,6 +118,30 @@ namespace Morf {
                     continue;
                 }
                 library.colors.emplace(currentMaterial, color);
+            } else if (keyword == "map_Kd") {
+                if (skipBlock) continue;
+                if (currentMaterial.empty()) {
+                    library.warnings.push_back(formatWarning(filePath, lineNumber, "map_Kd defined before newmtl."));
+                    continue;
+                }
+                auto rawPath = trimWhitespace(line, whitespace);
+                if (rawPath.size() >= 2 && rawPath.front() == '"' && rawPath.back() == '"') {
+                    rawPath.remove_prefix(1);
+                    rawPath.remove_suffix(1);
+                }
+                if (rawPath.empty()) {
+                    library.warnings.push_back(
+                        formatWarning(filePath, lineNumber, "missing map_Kd path for '" + currentMaterial + "'."));
+                    continue;
+                }
+                if (library.diffuseMaps.find(currentMaterial) != library.diffuseMaps.end()) {
+                    library.warnings.push_back(formatWarning(
+                        filePath, lineNumber, "duplicate map_Kd definition for '" + currentMaterial + "'."));
+                    continue;
+                }
+                std::filesystem::path mapPath(rawPath);
+                if (mapPath.is_relative() && !path.parent_path().empty()) mapPath = path.parent_path() / mapPath;
+                library.diffuseMaps.emplace(currentMaterial, mapPath.lexically_normal());
             }
         }
 

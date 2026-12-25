@@ -41,8 +41,37 @@ TEST_CASE("MTL handles CRLF, comments, extra keywords, and unterminated lines", 
     REQUIRE(library.colors.at("shiny metal").r == Catch::Approx(0.25f));
     REQUIRE(library.colors.at("shiny metal").g == Catch::Approx(0.5f));
     REQUIRE(library.colors.at("shiny metal").b == Catch::Approx(0.75f));
+    REQUIRE(library.diffuseMaps.size() == 1);
+    REQUIRE(library.diffuseMaps.at("shiny metal") == (file.parent_path() / "texture.png").lexically_normal());
     REQUIRE(library.colors.at("last").g == Catch::Approx(1.0f));
     REQUIRE(library.colors.at("last").b == Catch::Approx(0.2f));
+}
+
+TEST_CASE("MTL resolves relative and quoted map_Kd paths and validates warnings", "[mtl]") {
+    Workspace work;
+    std::filesystem::create_directories(work.path("sub/dir"));
+    const auto absTex = (work.path("abs.png")).lexically_normal();
+    const auto file = work.write("sub/dir/tex.mtl", "map_Kd orphan.png\n"
+                                                   "newmtl rel\n"
+                                                   "map_Kd ../textures/albedo.png\n"
+                                                   "map_Kd duplicate.png\n"
+                                                   "newmtl quoted\n"
+                                                   "map_Kd \"my diffuse.png\"\n"
+                                                   "newmtl absolute\n"
+                                                   "map_Kd " +
+                                                       absTex.string() +
+                                                       "\n"
+                                                       "newmtl empty_map\n"
+                                                       "map_Kd   \n");
+    const auto library = readMaterialLibrary(file);
+    REQUIRE(library.diffuseMaps.size() == 3);
+    REQUIRE(library.diffuseMaps.at("rel") == (file.parent_path() / "../textures/albedo.png").lexically_normal());
+    REQUIRE(library.diffuseMaps.at("quoted") == (file.parent_path() / "my diffuse.png").lexically_normal());
+    REQUIRE(library.diffuseMaps.at("absolute") == absTex);
+    REQUIRE(library.warnings.size() == 3);
+    REQUIRE(library.warnings[0].find("line 1") != std::string::npos);
+    REQUIRE(library.warnings[1].find("line 4") != std::string::npos);
+    REQUIRE(library.warnings[2].find("line 10") != std::string::npos);
 }
 
 TEST_CASE("MTL reports duplicate material and Kd definitions with file and line", "[mtl]") {

@@ -22,6 +22,12 @@ namespace Morf {
             std::vector<std::filesystem::path> paths;
             MaterialPreview::Libraries bySide{};
             bool hasAny() const { return !owned.empty(); }
+            bool hasAnyDiffuseMaps() const {
+                for (const auto& library : owned) {
+                    if (library && !library->diffuseMaps.empty()) return true;
+                }
+                return false;
+            }
     };
 
     inline std::filesystem::path sidecarMtlPath(const std::filesystem::path& objPath) {
@@ -111,7 +117,8 @@ namespace Morf {
     template <std::size_t Count>
     std::array<PolygonMesh, Count> loadObjModels(const std::array<std::string, Count>& paths,
                                                  const std::array<const char*, Count>& labels,
-                                                 const std::array<std::vector<std::string>*, Count>& faceNames = {}) {
+                                                 const std::array<std::vector<std::string>*, Count>& faceNames = {},
+                                                 const std::array<FaceTexCoords*, Count>& faceTexCoords = {}) {
         // Futures wait for their workers on exit, so the worker outputs must outlive them.
         std::array<std::ostringstream, Count> diagnostics;
         std::array<PhaseTimings::WorkerPhases, Count> workerPhases;
@@ -120,10 +127,13 @@ namespace Morf {
         std::array<std::future<PolygonMesh>, Count> loads;
         for (std::size_t i = 0; i < Count; ++i) {
             loads[i] = std::async(std::launch::async, [&paths, &diagnostics, &workerPhases, timingEnabled,
-                                                       label = labels[i], names = faceNames[i], i] {
+                                                       label = labels[i], names = faceNames[i],
+                                                       texCoords = faceTexCoords[i], i] {
                 PhaseTimings timings(timingEnabled, workerPhases[i]);
                 ScopedPhase phase(label);
-                return ObjIO::convert(ObjIO::parse(paths[i], diagnostics[i], names));
+                const auto parsed = ObjIO::parse(paths[i], diagnostics[i], names);
+                if (texCoords) *texCoords = extractFaceTexCoords(parsed);
+                return ObjIO::convert(parsed);
             });
         }
 
