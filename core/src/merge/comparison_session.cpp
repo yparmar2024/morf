@@ -184,47 +184,70 @@ namespace Morf {
             }
         }
 
-        const auto remainingIndices = [](const std::vector<FaceAction>& plan) {
-            std::vector<std::size_t> remaining;
-            remaining.reserve(std::count(plan.begin(), plan.end(), FaceAction::Remaining));
-            for (std::size_t i = 0; i < plan.size(); ++i)
-                if (plan[i] == FaceAction::Remaining) remaining.push_back(i);
-            return remaining;
+        const auto hasRemaining = [](const std::vector<FaceAction>& plan) {
+            return std::any_of(plan.begin(), plan.end(),
+                               [](FaceAction action) { return action == FaceAction::Remaining; });
         };
-        const auto remainingRightAdds = remainingIndices(rightAddPlan);
-        const auto remainingRightRemoves = remainingIndices(rightRemovePlan);
+        const bool hasLeftAdds = hasRemaining(leftAddPlan);
+        const bool hasLeftRemoves = hasRemaining(leftRemovePlan);
+
+        struct FaceBoxCandidate {
+                std::size_t index;
+                AABB box;
+        };
+        const auto buildCandidates = [](const FaceList& faces, const std::vector<std::array<float, 3>>& vertices,
+                                        const std::vector<FaceAction>& plan) {
+            std::vector<FaceBoxCandidate> candidates;
+            candidates.reserve(static_cast<std::size_t>(std::count(plan.begin(), plan.end(), FaceAction::Remaining)));
+            for (std::size_t i = 0; i < plan.size(); ++i) {
+                if (plan[i] == FaceAction::Remaining) {
+                    candidates.push_back({i, getFaceBox(faces[i], vertices)});
+                }
+            }
+            return candidates;
+        };
+        const auto rightAddCandidates = (hasLeftAdds || hasLeftRemoves)
+                                            ? buildCandidates(activeRightAdds_, rightVertices_, rightAddPlan)
+                                            : std::vector<FaceBoxCandidate>{};
+        const auto rightRemoveCandidates = hasLeftAdds
+                                               ? buildCandidates(activeRightRemoves_, baseVertices_, rightRemovePlan)
+                                               : std::vector<FaceBoxCandidate>{};
 
         // Merge conflicts only occur between the following:
         // - left adds to right adds
         // - left adds to right removes
         // - left removes to right adds
-        for (std::size_t i = 0; i < activeLeftAdds_.size(); ++i) {
-            if (leftAddPlan[i] == FaceAction::MatchedInactive) continue;
-            const AABB lBox = getFaceBox(activeLeftAdds_[i], leftVertices_);
+        if (hasLeftAdds && (!rightAddCandidates.empty() || !rightRemoveCandidates.empty())) {
+            for (std::size_t i = 0; i < activeLeftAdds_.size(); ++i) {
+                if (leftAddPlan[i] == FaceAction::MatchedInactive) continue;
+                const AABB lBox = getFaceBox(activeLeftAdds_[i], leftVertices_);
 
-            for (std::size_t j : remainingRightAdds) {
-                if (boxesOverlap(lBox, getFaceBox(activeRightAdds_[j], rightVertices_))) {
-                    leftAddPlan[i] = FaceAction::KeepActive;
-                    rightAddPlan[j] = FaceAction::KeepActive;
+                for (const auto& candidate : rightAddCandidates) {
+                    if (boxesOverlap(lBox, candidate.box)) {
+                        leftAddPlan[i] = FaceAction::KeepActive;
+                        rightAddPlan[candidate.index] = FaceAction::KeepActive;
+                    }
                 }
-            }
 
-            for (std::size_t j : remainingRightRemoves) {
-                if (boxesOverlap(lBox, getFaceBox(activeRightRemoves_[j], baseVertices_))) {
-                    leftAddPlan[i] = FaceAction::KeepActive;
-                    rightRemovePlan[j] = FaceAction::KeepActive;
+                for (const auto& candidate : rightRemoveCandidates) {
+                    if (boxesOverlap(lBox, candidate.box)) {
+                        leftAddPlan[i] = FaceAction::KeepActive;
+                        rightRemovePlan[candidate.index] = FaceAction::KeepActive;
+                    }
                 }
             }
         }
 
-        for (std::size_t i = 0; i < activeLeftRemoves_.size(); ++i) {
-            if (leftRemovePlan[i] == FaceAction::Discard) continue;
-            const AABB lBox = getFaceBox(activeLeftRemoves_[i], baseVertices_);
+        if (hasLeftRemoves && !rightAddCandidates.empty()) {
+            for (std::size_t i = 0; i < activeLeftRemoves_.size(); ++i) {
+                if (leftRemovePlan[i] == FaceAction::Discard) continue;
+                const AABB lBox = getFaceBox(activeLeftRemoves_[i], baseVertices_);
 
-            for (std::size_t j : remainingRightAdds) {
-                if (boxesOverlap(lBox, getFaceBox(activeRightAdds_[j], rightVertices_))) {
-                    leftRemovePlan[i] = FaceAction::KeepActive;
-                    rightAddPlan[j] = FaceAction::KeepActive;
+                for (const auto& candidate : rightAddCandidates) {
+                    if (boxesOverlap(lBox, candidate.box)) {
+                        leftRemovePlan[i] = FaceAction::KeepActive;
+                        rightAddPlan[candidate.index] = FaceAction::KeepActive;
+                    }
                 }
             }
         }
