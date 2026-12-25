@@ -186,6 +186,46 @@ TEST_CASE("Session validates null sources and invalid face indices", "[merge]") 
     REQUIRE_THROWS(ComparisonSession(vertices, faces, "merge"));
 }
 
+TEST_CASE("Automatic merging treats zero-width and touching AABBs as conflicting", "[merge]") {
+    PolygonMesh touching;
+    touching.addVertex({1, 1, 0});
+    touching.addVertex({2, 1, 0});
+    touching.addVertex({1, 2, 0});
+    touching.addFace({0, 1, 2});
+
+    const auto separated = triangle(1.5f);
+
+    SECTION("touching additions conflict while separated ones do not") {
+        MergeCase touch({}, triangle(), touching);
+        REQUIRE_FALSE(touch.session.isResolved());
+        REQUIRE(touch.session.getTotalConflicts() == 2);
+
+        MergeCase disjoint({}, triangle(), separated);
+        REQUIRE(disjoint.session.isResolved());
+        REQUIRE(disjoint.session.getTotalConflicts() == 0);
+    }
+
+    SECTION("touching addition and removal conflict on either side") {
+        const bool addOnOurs = GENERATE(true, false);
+        auto withTouching = triangle();
+        for (const auto& v : touching.getVertices()) withTouching.addVertex(v);
+        withTouching.addFace({3, 4, 5});
+
+        MergeCase touch(triangle(), addOnOurs ? withTouching : PolygonMesh{}, addOnOurs ? PolygonMesh{} : withTouching);
+        REQUIRE_FALSE(touch.session.isResolved());
+        REQUIRE(touch.session.getTotalConflicts() == 2);
+
+        auto withSeparated = triangle();
+        for (const auto& v : separated.getVertices()) withSeparated.addVertex(v);
+        withSeparated.addFace({3, 4, 5});
+
+        MergeCase disjoint(triangle(), addOnOurs ? withSeparated : PolygonMesh{},
+                           addOnOurs ? PolygonMesh{} : withSeparated);
+        REQUIRE(disjoint.session.isResolved());
+        REQUIRE(disjoint.session.getTotalConflicts() == 0);
+    }
+}
+
 namespace {
     PolygonMesh parseMesh(const std::string& contents) {
         Workspace work;
@@ -524,5 +564,75 @@ TEST_CASE("Whole-section rename inference skips ambiguous section layouts", "[ob
         REQUIRE(saved.find("o renamed\n") == std::string::npos);
         REQUIRE(saved.find("g renamed\n") == std::string::npos);
         REQUIRE(saved.find("v 0 2 0\n") != std::string::npos);
+    }
+}
+
+TEST_CASE("Automatic merging reuses right candidates across add and remove conflict loops", "[merge]") {
+    auto appendTriangle = [](PolygonMesh& mesh, float offset) {
+        const auto tri = triangle(offset);
+        const auto firstVertex = mesh.getVertices().size();
+        for (const auto& v : tri.getVertices()) mesh.addVertex(v);
+        mesh.addFace({firstVertex, firstVertex + 1, firstVertex + 2});
+    };
+
+    PolygonMesh base, ours, theirs;
+    for (float offset : {0.0f, 10.0f, 20.0f, 30.0f, 30.2f}) appendTriangle(base, offset);
+    for (float offset : {20.0f, 30.2f, 10.2f, 20.2f, 40.0f, 50.0f}) appendTriangle(ours, offset);
+    for (float offset : {10.0f, 30.0f, 10.5f, 20.5f, 40.0f, 60.0f}) appendTriangle(theirs, offset);
+
+    TrackedMergeCase merge(std::move(base), std::move(ours), std::move(theirs));
+    REQUIRE(merge.session.getCommonBaseFaces().sources.empty());
+    REQUIRE(merge.session.getOurBaseFaces().sources == std::vector<std::size_t>{4, 5});
+    REQUIRE(merge.session.getTheirBaseFaces().sources == std::vector<std::size_t>{5});
+    REQUIRE(merge.session.getOurAddedFaces().sources == std::vector<std::size_t>{2, 3});
+    REQUIRE(merge.session.getOurRemovedFaces().sources == std::vector<std::size_t>{1});
+    REQUIRE(merge.session.getTheirAddedFaces().sources == std::vector<std::size_t>{2, 3});
+    REQUIRE(merge.session.getTheirRemovedFaces().sources == std::vector<std::size_t>{2});
+    REQUIRE(merge.session.getTotalConflicts() == 6);
+
+    // Resolving the shared right addition (index 3) unblocks both the left addition and left removal on re-merge.
+    for (int i = 0; i < 3; ++i) merge.session.nextConflict();
+    merge.session.acceptOurs();
+    merge.session.autoMerge();
+
+    REQUIRE(merge.session.getOurBaseFaces().sources == std::vector<std::size_t>{4, 5, 2});
+    REQUIRE(merge.session.getTheirBaseFaces().sources == std::vector<std::size_t>{5});
+    REQUIRE(merge.session.getOurAddedFaces().sources == std::vector<std::size_t>{3});
+    REQUIRE(merge.session.getOurRemovedFaces().sources.empty());
+    REQUIRE(merge.session.getTheirAddedFaces().sources == std::vector<std::size_t>{3});
+    REQUIRE(merge.session.getTheirRemovedFaces().sources == std::vector<std::size_t>{2});
+    REQUIRE(merge.session.getTotalConflicts() == 3);
+}
+
+TEST_CASE("Automatic merging skips conflict work when no eligible opposite-side edits remain", "[merge]") {
+    auto appendTriangle = [](PolygonMesh& mesh, float offset) {
+        const auto tri = triangle(offset);
+        const auto firstVertex = mesh.getVertices().size();
+        for (const auto& v : tri.getVertices()) mesh.addVertex(v);
+        mesh.addFace({firstVertex, firstVertex + 1, firstVertex + 2});
+    };
+
+    SECTION("overlapping removals on opposite sides do not conflict") {
+        PolygonMesh base;
+        appendTriangle(base, 0.0f);
+        appendTriangle(base, 0.2f);
+
+        MergeCase merge(base, triangle(0.2f), triangle(0.0f));
+        REQUIRE(merge.session.isResolved());
+        REQUIRE(merge.session.getTotalConflicts() == 0);
+        const auto [vertices, faces] = merge.session.getMergedGeometry();
+        REQUIRE(vertices.empty());
+        REQUIRE(faces.empty());
+    }
+
+    SECTION("remaining left additions with no remaining right edits resolve directly") {
+        PolygonMesh ours;
+        appendTriangle(ours, 0.0f);
+        appendTriangle(ours, 10.0f);
+
+        TrackedMergeCase merge({}, std::move(ours), triangle(0.0f));
+        REQUIRE(merge.session.isResolved());
+        REQUIRE(merge.session.getOurBaseFaces().sources == std::vector<std::size_t>{0, 1});
+        REQUIRE(merge.session.getTheirBaseFaces().sources.empty());
     }
 }
