@@ -3,6 +3,7 @@
 
 #include <limits>
 #include <ostream>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace Morf {
@@ -12,14 +13,24 @@ namespace Morf {
     } // namespace
 
     MaterialPreview::MaterialPreview(const MaterialLibrary& library, const FaceNames& names,
+                                     const std::array<const DeltaSources*, 2>& sources, std::ostream& diagnostics)
+        : MaterialPreview(Libraries{&library, &library, &library}, names, sources, diagnostics) {}
+
+    MaterialPreview::MaterialPreview(const Libraries& libraries, const FaceNames& names,
                                      const std::array<const DeltaSources*, 2>& sources, std::ostream& diagnostics) {
-        std::unordered_set<std::string> warned;
+        std::unordered_map<const MaterialLibrary*, std::unordered_set<std::string>> warnedByLibrary;
         for (std::size_t side = 0; side < names.size(); ++side) {
             auto& colors = colors_[side];
+            const auto* library = libraries[side];
+            if (!library) {
+                colors.assign(names[side].size(), neutral);
+                continue;
+            }
+            auto& warned = warnedByLibrary[library];
             colors.reserve(names[side].size());
             for (const auto& name : names[side]) {
-                auto material = library.colors.find(name);
-                if (material == library.colors.end()) {
+                auto material = library->colors.find(name);
+                if (material == library->colors.end()) {
                     colors.push_back(neutral);
                     if (!name.empty() && warned.insert(name).second)
                         diagnostics << "WARNING: Material '" << name

@@ -176,3 +176,58 @@ TEST_CASE("Equal face keys pair by authored order after sorting", "[mtl-preview]
     REQUIRE(sources.removed.back() == 79);
     REQUIRE(std::is_sorted(sources.removed.begin(), sources.removed.end()));
 }
+
+TEST_CASE("Per-side libraries apply distinct palettes and keep missing sides neutral", "[mtl-preview]") {
+    MaterialPreview::FaceNames names;
+    const auto base = load("materials.obj", &names[0]);
+    const auto ours = load("materials_changed_face.obj", &names[1]);
+    const auto theirs = load("materials_swapped.obj", &names[2]);
+    const auto baseNoPreview = load("materials.obj");
+    const auto oursNoPreview = load("materials_changed_face.obj");
+    const auto theirsNoPreview = load("materials_swapped.obj");
+
+    DeltaSources leftSources, rightSources;
+    const auto left = MeshDiff::computeDelta(base, ours, &leftSources);
+    const auto right = MeshDiff::computeDelta(base, theirs, &rightSources);
+    sameGeometry(left, MeshDiff::computeDelta(baseNoPreview, oursNoPreview));
+    sameGeometry(right, MeshDiff::computeDelta(baseNoPreview, theirsNoPreview));
+
+    MaterialLibrary baseLib, oursLib, theirsLib;
+    baseLib.colors = {{"red", {1.0f, 0.0f, 0.0f}}, {"blue", {0.0f, 0.0f, 1.0f}}};
+    oursLib.colors = {{"red", {0.0f, 1.0f, 0.0f}}, {"blue", {1.0f, 1.0f, 0.0f}}};
+    theirsLib.colors = {{"red", {0.5f, 0.0f, 0.5f}}, {"blue", {0.0f, 1.0f, 1.0f}}};
+
+    std::ostringstream warnings;
+    const MaterialPreview distinct(MaterialPreview::Libraries{&baseLib, &oursLib, &theirsLib}, names,
+                                   {&leftSources, &rightSources}, warnings);
+    REQUIRE(warnings.str().empty());
+    REQUIRE(rgb(distinct.commonColor(ModelSide::Base, 0)) == std::array{1.0f, 0.0f, 0.0f});
+    REQUIRE(rgb(distinct.commonColor(ModelSide::Ours, 0)) == std::array{0.0f, 1.0f, 0.0f});
+    REQUIRE(rgb(distinct.commonColor(ModelSide::Theirs, 0)) == std::array{0.0f, 1.0f, 1.0f});
+    REQUIRE(rgb(distinct.color(ModelSide::Base, 1)) == std::array{0.0f, 0.0f, 1.0f});
+    REQUIRE(rgb(distinct.color(ModelSide::Ours, 1)) == std::array{1.0f, 1.0f, 0.0f});
+    REQUIRE(rgb(distinct.color(ModelSide::Theirs, 1)) == std::array{0.5f, 0.0f, 0.5f});
+
+    // Missing library on one side yields neutral only for that side without missing-material warnings.
+    warnings.str("");
+    warnings.clear();
+    const MaterialPreview missingOurs(MaterialPreview::Libraries{&baseLib, nullptr, &theirsLib}, names,
+                                      {&leftSources, &rightSources}, warnings);
+    REQUIRE(warnings.str().empty());
+    const auto neutralColor = std::array{0.72f, 0.72f, 0.72f};
+    REQUIRE(rgb(missingOurs.commonColor(ModelSide::Base, 0)) == std::array{1.0f, 0.0f, 0.0f});
+    REQUIRE(rgb(missingOurs.commonColor(ModelSide::Ours, 0)) == neutralColor);
+    REQUIRE(rgb(missingOurs.color(ModelSide::Ours, 1)) == neutralColor);
+    REQUIRE(rgb(missingOurs.commonColor(ModelSide::Theirs, 0)) == std::array{0.0f, 1.0f, 1.0f});
+
+    // Missing material warnings deduplicate per library instance.
+    MaterialLibrary emptyA, emptyB;
+    warnings.str("");
+    warnings.clear();
+    (void)MaterialPreview(MaterialPreview::Libraries{&emptyA, &emptyA, &emptyB}, names, {}, warnings);
+    const auto diagnostic = warnings.str();
+    std::size_t redWarnings = 0;
+    for (std::size_t pos = diagnostic.find("'red'"); pos != std::string::npos; pos = diagnostic.find("'red'", pos + 1))
+        ++redWarnings;
+    REQUIRE(redWarnings == 2);
+}

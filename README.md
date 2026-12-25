@@ -41,13 +41,17 @@ morf --help                       Show command help
 ### Preview OBJ materials
 
 ```sh
+morf diff old.obj new.obj
+morf merge base.obj ours.obj theirs.obj
 morf diff --mtl scene.mtl old.obj new.obj
 morf merge --mtl scene.mtl base.obj ours.obj theirs.obj
 ```
 
-The viewer uses diffuse RGB colors from one shared MTL library for every input. Unassigned faces and faces without a usable color appear gray. Turn off **Geometry tints** to see the shaded material colors alone. Solid outlines mark additions and dashed outlines mark removals.
+Without `--mtl`, Morf automatically looks for a same-stem `.mtl` sidecar next to each original input OBJ (including Git LFS pointers before temporary expansion) and ignores `mtllib` directives for discovery. A missing sidecar leaves that side neutral; if no sidecar exists, Morf keeps its default non-preview view.
 
-The library is read-only. Saving a merge in this mode requires explicit confirmation because saving discards material library references and face assignments (along with UVs, normals, and smoothing).
+Passing `--mtl` overrides all sidecars and reads diffuse RGB colors from one shared MTL library for every input. Unassigned faces and faces without a usable color appear gray. Turn off **Geometry tints** to see the shaded material colors alone. Solid outlines mark additions and dashed outlines mark removals.
+
+Libraries are read-only. Saving a merge while previewing materials requires explicit confirmation because saving discards material library references and face assignments (along with UVs, normals, and smoothing).
 
 ### OBJ structure during a merge
 

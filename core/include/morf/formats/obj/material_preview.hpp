@@ -17,8 +17,11 @@ namespace Morf {
 
         public:
             using FaceNames = std::array<std::vector<std::string>, 3>;
+            using Libraries = std::array<const MaterialLibrary*, 3>;
 
             MaterialPreview(const MaterialLibrary& library, const FaceNames& names,
+                            const std::array<const DeltaSources*, 2>& sources, std::ostream& diagnostics);
+            MaterialPreview(const Libraries& libraries, const FaceNames& names,
                             const std::array<const DeltaSources*, 2>& sources, std::ostream& diagnostics);
 
             MaterialColor color(ModelSide side, std::size_t sourceFace) const;
