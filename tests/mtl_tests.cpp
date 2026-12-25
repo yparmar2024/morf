@@ -65,13 +65,41 @@ TEST_CASE("MTL resolves relative and quoted map_Kd paths and validates warnings"
                                                         "map_Kd   \n");
     const auto library = readMaterialLibrary(file);
     REQUIRE(library.diffuseMaps.size() == 3);
-    REQUIRE(library.diffuseMaps.at("rel") == (file.parent_path() / "../textures/albedo.png").lexically_normal());
-    REQUIRE(library.diffuseMaps.at("quoted") == (file.parent_path() / "my diffuse.png").lexically_normal());
+    REQUIRE(library.diffuseMaps.at("rel") == (file.parent_path() / "../textures/albedo.png"));
+    REQUIRE(library.diffuseMaps.at("quoted") == (file.parent_path() / "my diffuse.png"));
     REQUIRE(library.diffuseMaps.at("absolute") == absTex);
     REQUIRE(library.warnings.size() == 3);
     REQUIRE(library.warnings[0].find("line 1") != std::string::npos);
     REQUIRE(library.warnings[1].find("line 4") != std::string::npos);
     REQUIRE(library.warnings[2].find("line 10") != std::string::npos);
+}
+
+TEST_CASE("MTL preserves symlink parent traversal and quoted hash characters in map_Kd", "[mtl]") {
+    Workspace work;
+    std::filesystem::create_directories(work.path("assets/nested"));
+    std::filesystem::create_directories(work.path("declaring"));
+    const auto realAlbedo = work.write("assets/albedo.png", "real");
+    const auto hashTex = work.write("declaring/paint#1.png", "hash");
+    // Decoy file that lexically_normal() would mistakenly select instead of resolving the symlink first.
+    (void)work.write("declaring/albedo.png", "decoy");
+    std::filesystem::create_directory_symlink("../assets/nested", work.path("declaring/link"));
+
+    const auto mtlFile = work.write("declaring/scene.mtl", "newmtl symlink_parent\n"
+                                                           "map_Kd link/../albedo.png\n"
+                                                           "newmtl hash_quoted\n"
+                                                           "map_Kd \"paint#1.png\" # trailing comment\n");
+    const auto library = readMaterialLibrary(mtlFile);
+    REQUIRE(library.warnings.empty());
+    REQUIRE(library.diffuseMaps.size() == 2);
+
+    const auto resolvedSymlink = library.diffuseMaps.at("symlink_parent");
+    REQUIRE(std::filesystem::is_regular_file(resolvedSymlink));
+    REQUIRE(std::filesystem::equivalent(resolvedSymlink, realAlbedo));
+
+    const auto resolvedHash = library.diffuseMaps.at("hash_quoted");
+    REQUIRE(resolvedHash == (mtlFile.parent_path() / "paint#1.png"));
+    REQUIRE(std::filesystem::is_regular_file(resolvedHash));
+    REQUIRE(std::filesystem::equivalent(resolvedHash, hashTex));
 }
 
 TEST_CASE("MTL reports duplicate material and Kd definitions with file and line", "[mtl]") {
