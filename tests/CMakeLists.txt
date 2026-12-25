@@ -23,8 +23,10 @@ set_tests_properties(core PROPERTIES TIMEOUT 30)
 
 add_executable(morf_gui_tests
     viewer_tests.cpp
+    viewer_ui_tests.cpp
 )
-target_link_libraries(morf_gui_tests PRIVATE morfGui Catch2::Catch2WithMain)
+target_include_directories(morf_gui_tests PRIVATE "${PROJECT_SOURCE_DIR}/gui/src/viewer")
+target_link_libraries(morf_gui_tests PRIVATE morfGui morfImGui Catch2::Catch2WithMain)
 add_test(NAME viewer COMMAND morf_gui_tests)
 set_tests_properties(viewer PROPERTIES TIMEOUT 30)
 

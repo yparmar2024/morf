@@ -15,6 +15,6 @@ target_link_libraries(morfGui
         raylib
     PRIVATE
         libtess2
-        morfRaygui
+        morfImGui
         morfTiming
 )
