@@ -490,37 +490,44 @@ namespace Morf {
         std::vector<MaterialPreview::FaceRef> sources;
         Color defaultColor = LIGHTGRAY;
         if (preview_) {
-            const bool tryTextures = preview_->hasAnyDiffuseMaps();
-            bool anyTextured = false;
-            colors.reserve(count);
-            if (tryTextures) {
-                textures.reserve(count);
-                sources.reserve(count);
-            }
-            for (std::size_t faceIdx = start; faceIdx < end; ++faceIdx) {
-                const std::size_t source = faces.sources[faceIdx];
-                const MaterialPreview::FaceRef ref =
-                    common ? preview_->commonFace(side, source) : MaterialPreview::FaceRef{side, source};
-                const auto rgb = preview_->color(ref.side, ref.sourceFace);
-                colors.push_back({colorChannel(rgb.r), colorChannel(rgb.g), colorChannel(rgb.b),
-                                  static_cast<unsigned char>(overlay ? 195 : 255)});
+            const bool hasSources = faces.sources.size() >= end;
+            if (hasSources) {
+                const bool tryTextures = preview_->hasAnyDiffuseMaps();
+                bool anyTextured = false;
+                colors.reserve(count);
                 if (tryTextures) {
-                    const Texture2D* tex = nullptr;
-                    if (const auto* mapPath = preview_->diffuseMap(ref.side, ref.sourceFace)) {
-                        const auto& faceTexCoords = preview_->faceTexCoords(ref.side);
-                        if (faceTexCoords.hasFullFace(ref.sourceFace) &&
-                            faceTexCoords.cornerCount(ref.sourceFace) == faces.indices[faceIdx].size()) {
-                            tex = loadTexture(*mapPath);
-                        }
-                    }
-                    if (tex) anyTextured = true;
-                    textures.push_back(tex);
-                    sources.push_back(ref);
+                    textures.reserve(count);
+                    sources.reserve(count);
                 }
-            }
-            if (!anyTextured) {
-                textures.clear();
-                sources.clear();
+                for (std::size_t faceIdx = start; faceIdx < end; ++faceIdx) {
+                    const std::size_t source = faces.sources[faceIdx];
+                    const MaterialPreview::FaceRef ref =
+                        common ? preview_->commonFace(side, source) : MaterialPreview::FaceRef{side, source};
+                    const auto rgb = preview_->color(ref.side, ref.sourceFace);
+                    colors.push_back({colorChannel(rgb.r), colorChannel(rgb.g), colorChannel(rgb.b),
+                                      static_cast<unsigned char>(overlay ? 195 : 255)});
+                    if (tryTextures) {
+                        const Texture2D* tex = nullptr;
+                        if (const auto* mapPath = preview_->diffuseMap(ref.side, ref.sourceFace)) {
+                            const auto& faceTexCoords = preview_->faceTexCoords(ref.side);
+                            if (faceTexCoords.hasFullFace(ref.sourceFace) &&
+                                faceTexCoords.cornerCount(ref.sourceFace) == faces.indices[faceIdx].size()) {
+                                tex = loadTexture(*mapPath);
+                            }
+                        }
+                        if (tex) anyTextured = true;
+                        textures.push_back(tex);
+                        sources.push_back(ref);
+                    }
+                }
+                if (!anyTextured) {
+                    textures.clear();
+                    sources.clear();
+                }
+            } else {
+                // Untracked ComparisonSession allows empty sources even with a MaterialPreview pointer.
+                const unsigned char alpha = static_cast<unsigned char>(overlay ? 195 : 255);
+                colors.assign(count, {LIGHTGRAY.r, LIGHTGRAY.g, LIGHTGRAY.b, alpha});
             }
             defaultColor = WHITE;
             if (change != Change::None) {
