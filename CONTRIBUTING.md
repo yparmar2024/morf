@@ -2,9 +2,19 @@
 
 Morf uses C++17 and CMake. Downloaded dependencies are configured automatically.
 
+Always pass a bounded job count (such as `--parallel 8`, matching your core count, or `CMAKE_BUILD_PARALLEL_LEVEL=8`). With `Unix Makefiles`, bare `--parallel` passes an unbounded `-j` to `make` and stalls cold builds.
+
+For a fast local edit-compile loop without Catch2, use a separate `Debug` build with tests disabled:
+
 ```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_POLICY_VERSION_MINIMUM=3.5
-cmake --build build --parallel
+cmake -S . -B build-debug -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=OFF -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+cmake --build build-debug --parallel 8
+```
+
+If you keep `BUILD_TESTING=ON` in a build directory, use `--target morf` when iterating on the app to skip building or relinking the test binaries:
+
+```sh
+cmake --build build --parallel 8 --target morf
 ```
 
 `CMAKE_POLICY_VERSION_MINIMUM` allows the existing Raylib dependency to configure
@@ -46,13 +56,22 @@ build does not require either tool.
 
 Core tests use Catch2, fetched at a pinned commit when `BUILD_TESTING` is enabled
 (the default). Configure with `-DBUILD_TESTING=OFF` to build without the test dependency.
+Keep a separate `Release` build directory for running the full test suite (which matches
+CI and enables `--timings`/`--benchmark`), since compiling Catch2 adds ~106 translation
+units on cold builds:
 
 ```sh
-cmake -S . -B build -DBUILD_TESTING=ON -DCMAKE_POLICY_VERSION_MINIMUM=3.5
-cmake --build build --parallel
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+cmake --build build --parallel 8
 cd build
 ctest --output-on-failure --parallel 2
 ```
+
+Experimental opt-in CMake flags (not enabled by default): scoping `set(CMAKE_UNITY_BUILD ON)`
+to Catch2 via `-DCMAKE_PROJECT_Catch2_INCLUDE=<file>` (global `-DCMAKE_UNITY_BUILD=ON` fails
+on `glfw` Objective-C sources and `morfCore`) and disabling Raylib's unused audio backend via
+`-DCUSTOMIZE_BUILD=ON -DUSE_AUDIO=OFF -DSUPPORT_MODULE_RAUDIO=OFF` reduce cold test builds
+further while still passing `ctest`.
 
 The CLI tests require Git 2.32 or newer for `GIT_CONFIG_GLOBAL` isolation and run
 the built executable from separate temporary Git repositories with isolated Git
