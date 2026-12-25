@@ -1,11 +1,14 @@
 #include "morf/compare/mesh_diff.hpp"
 #include "morf/formats/obj/obj_io.hpp"
+#include "morf/geometry/aabb.hpp"
 #include "morf/merge/comparison_session.hpp"
 #include "test_support.hpp"
 
 #include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
+#include <cstdint>
+#include <limits>
 #include <utility>
 
 using namespace Morf;
@@ -635,4 +638,347 @@ TEST_CASE("Automatic merging skips conflict work when no eligible opposite-side 
         REQUIRE(merge.session.getOurBaseFaces().sources == std::vector<std::size_t>{0, 1});
         REQUIRE(merge.session.getTheirBaseFaces().sources.empty());
     }
+}
+
+namespace {
+    void appendFace(PolygonMesh& mesh, const std::array<std::array<float, 3>, 3>& verts) {
+        const auto start = mesh.getVertices().size();
+        for (const auto& v : verts) mesh.addVertex(v);
+        mesh.addFace({start, start + 1, start + 2});
+    }
+
+    std::array<std::array<float, 3>, 3> boxTri(const std::array<float, 3>& lo, const std::array<float, 3>& hi) {
+        return {lo, {hi[0], lo[1], hi[2]}, {lo[0], hi[1], hi[2]}};
+    }
+
+    std::array<std::array<float, 3>, 3> axisTri(int axis, float lo, float hi, float crossLo, float crossHi) {
+        std::array<float, 3> a{crossLo, crossLo, crossLo};
+        std::array<float, 3> b{crossHi, crossHi, crossHi};
+        a[axis] = lo;
+        b[axis] = hi;
+        return boxTri(a, b);
+    }
+
+    struct OracleResult {
+            ComparisonSession::Faces commonBase, ourBase, theirBase;
+            ComparisonSession::Faces ourAdded, ourRemoved, theirAdded, theirRemoved;
+    };
+
+    OracleResult bruteForceMergeOracle(const PolygonMesh& base, const PolygonMesh& ours, const PolygonMesh& theirs) {
+        const auto& baseV = base.getVertices();
+        const auto& leftV = ours.getVertices();
+        const auto& rightV = theirs.getVertices();
+        DeltaSources leftSources, rightSources;
+        const auto left = MeshDiff::computeDelta(base, ours, &leftSources);
+        const auto right = MeshDiff::computeDelta(base, theirs, &rightSources);
+
+        auto isLess = [](const std::vector<std::size_t>& a, const std::vector<std::array<float, 3>>& av,
+                         const std::vector<std::size_t>& b, const std::vector<std::array<float, 3>>& bv) {
+            if (a.size() != b.size()) return a.size() < b.size();
+            for (std::size_t i = 0; i < a.size(); ++i) {
+                if (av[a[i]] < bv[b[i]]) return true;
+                if (av[a[i]] > bv[b[i]]) return false;
+            }
+            return false;
+        };
+
+        OracleResult out;
+        for (std::size_t i = 0, j = 0; i < left.common.size() && j < right.common.size();) {
+            if (isLess(left.common[i], baseV, right.common[j], baseV)) {
+                ++i;
+            } else if (isLess(right.common[j], baseV, left.common[i], baseV)) {
+                ++j;
+            } else {
+                out.commonBase.indices.push_back(left.common[i]);
+                out.commonBase.sources.push_back(leftSources.commonBase[i]);
+                ++i;
+                ++j;
+            }
+        }
+
+        enum class Action : std::uint8_t { Discard, MatchedInactive, Remaining, KeepActive };
+        std::vector<Action> laPlan(left.added.size(), Action::Remaining);
+        std::vector<Action> raPlan(right.added.size(), Action::Remaining);
+        for (std::size_t i = 0, j = 0; i < left.added.size() && j < right.added.size();) {
+            if (isLess(left.added[i], leftV, right.added[j], rightV)) {
+                ++i;
+            } else if (isLess(right.added[j], rightV, left.added[i], leftV)) {
+                ++j;
+            } else {
+                laPlan[i] = Action::MatchedInactive;
+                raPlan[j] = Action::Discard;
+                ++i;
+                ++j;
+            }
+        }
+
+        std::vector<Action> lrPlan(left.removed.size(), Action::Remaining);
+        std::vector<Action> rrPlan(right.removed.size(), Action::Remaining);
+        for (std::size_t i = 0, j = 0; i < left.removed.size() && j < right.removed.size();) {
+            if (isLess(left.removed[i], baseV, right.removed[j], baseV)) {
+                ++i;
+            } else if (isLess(right.removed[j], baseV, left.removed[i], baseV)) {
+                ++j;
+            } else {
+                lrPlan[i] = Action::Discard;
+                rrPlan[j] = Action::Discard;
+                ++i;
+                ++j;
+            }
+        }
+
+        for (std::size_t i = 0; i < left.added.size(); ++i) {
+            if (laPlan[i] != Action::Remaining && laPlan[i] != Action::KeepActive) continue;
+            const AABB lb = getFaceBox(left.added[i], leftV);
+            for (std::size_t j = 0; j < right.added.size(); ++j) {
+                if (raPlan[j] != Action::Remaining && raPlan[j] != Action::KeepActive) continue;
+                if (boxesOverlap(lb, getFaceBox(right.added[j], rightV))) {
+                    laPlan[i] = Action::KeepActive;
+                    raPlan[j] = Action::KeepActive;
+                }
+            }
+            for (std::size_t j = 0; j < right.removed.size(); ++j) {
+                if (rrPlan[j] != Action::Remaining && rrPlan[j] != Action::KeepActive) continue;
+                if (boxesOverlap(lb, getFaceBox(right.removed[j], baseV))) {
+                    laPlan[i] = Action::KeepActive;
+                    rrPlan[j] = Action::KeepActive;
+                }
+            }
+        }
+
+        for (std::size_t i = 0; i < left.removed.size(); ++i) {
+            if (lrPlan[i] != Action::Remaining && lrPlan[i] != Action::KeepActive) continue;
+            const AABB lb = getFaceBox(left.removed[i], baseV);
+            for (std::size_t j = 0; j < right.added.size(); ++j) {
+                if (raPlan[j] != Action::Remaining && raPlan[j] != Action::KeepActive) continue;
+                if (boxesOverlap(lb, getFaceBox(right.added[j], rightV))) {
+                    lrPlan[i] = Action::KeepActive;
+                    raPlan[j] = Action::KeepActive;
+                }
+            }
+        }
+
+        auto append = [](ComparisonSession::Faces& dst, const std::vector<std::vector<std::size_t>>& indices,
+                         const std::vector<std::size_t>& sources, std::size_t i) {
+            dst.indices.push_back(indices[i]);
+            dst.sources.push_back(sources[i]);
+        };
+        for (std::size_t i = 0; i < left.added.size(); ++i) {
+            if (laPlan[i] == Action::MatchedInactive) append(out.ourBase, left.added, leftSources.added, i);
+        }
+        for (std::size_t i = 0; i < left.added.size(); ++i) {
+            if (laPlan[i] == Action::Remaining) append(out.ourBase, left.added, leftSources.added, i);
+            if (laPlan[i] == Action::KeepActive) append(out.ourAdded, left.added, leftSources.added, i);
+        }
+        for (std::size_t i = 0; i < right.added.size(); ++i) {
+            if (raPlan[i] == Action::Remaining) append(out.theirBase, right.added, rightSources.added, i);
+            if (raPlan[i] == Action::KeepActive) append(out.theirAdded, right.added, rightSources.added, i);
+        }
+        for (std::size_t i = 0; i < left.removed.size(); ++i) {
+            if (lrPlan[i] == Action::KeepActive) append(out.ourRemoved, left.removed, leftSources.removed, i);
+        }
+        for (std::size_t i = 0; i < right.removed.size(); ++i) {
+            if (rrPlan[i] == Action::KeepActive) append(out.theirRemoved, right.removed, rightSources.removed, i);
+        }
+        return out;
+    }
+
+    void requireMatchesOracle(const TrackedMergeCase& merge) {
+        const auto expected = bruteForceMergeOracle(merge.base, merge.ours, merge.theirs);
+        REQUIRE(merge.session.getCommonBaseFaces().indices == expected.commonBase.indices);
+        REQUIRE(merge.session.getCommonBaseFaces().sources == expected.commonBase.sources);
+        REQUIRE(merge.session.getOurBaseFaces().indices == expected.ourBase.indices);
+        REQUIRE(merge.session.getOurBaseFaces().sources == expected.ourBase.sources);
+        REQUIRE(merge.session.getTheirBaseFaces().indices == expected.theirBase.indices);
+        REQUIRE(merge.session.getTheirBaseFaces().sources == expected.theirBase.sources);
+        REQUIRE(merge.session.getOurAddedFaces().indices == expected.ourAdded.indices);
+        REQUIRE(merge.session.getOurAddedFaces().sources == expected.ourAdded.sources);
+        REQUIRE(merge.session.getOurRemovedFaces().indices == expected.ourRemoved.indices);
+        REQUIRE(merge.session.getOurRemovedFaces().sources == expected.ourRemoved.sources);
+        REQUIRE(merge.session.getTheirAddedFaces().indices == expected.theirAdded.indices);
+        REQUIRE(merge.session.getTheirAddedFaces().sources == expected.theirAdded.sources);
+        REQUIRE(merge.session.getTheirRemovedFaces().indices == expected.theirRemoved.indices);
+        REQUIRE(merge.session.getTheirRemovedFaces().sources == expected.theirRemoved.sources);
+        const auto total = static_cast<int>(expected.ourAdded.indices.size() + expected.ourRemoved.indices.size() +
+                                            expected.theirAdded.indices.size() + expected.theirRemoved.indices.size());
+        REQUIRE(merge.session.getTotalConflicts() == total);
+        REQUIRE(merge.session.isResolved() == (total == 0));
+    }
+} // namespace
+
+TEST_CASE("Spatial sweep matches brute-force conflict oracle on sparse and rotated axes", "[merge]") {
+    const int axis = GENERATE(0, 1, 2);
+    const std::size_t count = 80; // 80 * 80 = 6400 > 4096 forces the sweep path.
+
+    PolygonMesh ours, theirs;
+    for (std::size_t i = 0; i < count; ++i) {
+        const float start = static_cast<float>(i) * 10.0f;
+        appendFace(ours, axisTri(axis, start, start + 1.0f, 0.0f, 100.0f));
+        // Every fourth pair overlaps; the rest are cleanly separated along the active axis.
+        const float shift = (i % 4 == 0) ? 0.5f : 3.0f;
+        appendFace(theirs, axisTri(axis, start + shift, start + shift + 1.0f, 0.0f, 100.0f));
+    }
+
+    TrackedMergeCase merge({}, std::move(ours), std::move(theirs));
+    requireMatchesOracle(merge);
+    REQUIRE(merge.session.getOurAddedFaces().sources.size() == count / 4);
+    REQUIRE(merge.session.getTheirAddedFaces().sources.size() == count / 4);
+}
+
+TEST_CASE("Spatial sweep matches brute-force oracle on dense clustered overlaps", "[merge]") {
+    const std::size_t count = 75;
+    PolygonMesh ours, theirs;
+    for (std::size_t i = 0; i < count; ++i) {
+        const float cluster = static_cast<float>(i / 25) * 100.0f;
+        const float jitter = static_cast<float>(i % 25) * 0.05f;
+        appendFace(ours, boxTri({cluster + jitter, jitter, 0.0f}, {cluster + jitter + 4.0f, jitter + 4.0f, 1.0f}));
+        appendFace(theirs, boxTri({cluster + jitter + 0.25f, jitter + 0.25f, 0.5f},
+                                  {cluster + jitter + 4.25f, jitter + 4.25f, 1.5f}));
+    }
+
+    TrackedMergeCase merge({}, std::move(ours), std::move(theirs));
+    requireMatchesOracle(merge);
+    REQUIRE(merge.session.getOurAddedFaces().sources.size() == count);
+    REQUIRE(merge.session.getTheirAddedFaces().sources.size() == count);
+}
+
+TEST_CASE("Spatial sweep handles touching and zero-width boxes with closed-interval ties", "[merge]") {
+    const int axis = GENERATE(0, 1, 2);
+    const std::size_t count = 72;
+    PolygonMesh ours, theirs;
+    for (std::size_t i = 0; i < count; ++i) {
+        const float p = static_cast<float>(i) * 5.0f;
+        if (i % 3 == 0) {
+            // Exact touching endpoint: left.max == right.min on the sweep axis.
+            appendFace(ours, axisTri(axis, p, p + 1.0f, 0.0f, 50.0f));
+            appendFace(theirs, axisTri(axis, p + 1.0f, p + 2.0f, 0.0f, 50.0f));
+        } else if (i % 3 == 1) {
+            // Zero-width planar faces at the exact same coordinate.
+            appendFace(ours, axisTri(axis, p, p, 0.0f, 50.0f));
+            appendFace(theirs, axisTri(axis, p, p, 50.0f, 100.0f));
+        } else {
+            // Strictly separated near-miss on the sweep axis.
+            appendFace(ours, axisTri(axis, p, p + 1.0f, 0.0f, 50.0f));
+            appendFace(theirs, axisTri(axis, p + 1.01f, p + 2.0f, 0.0f, 50.0f));
+        }
+    }
+
+    TrackedMergeCase merge({}, std::move(ours), std::move(theirs));
+    requireMatchesOracle(merge);
+    REQUIRE(merge.session.getOurAddedFaces().sources.size() == 2 * (count / 3));
+    REQUIRE(merge.session.getTheirAddedFaces().sources.size() == 2 * (count / 3));
+}
+
+TEST_CASE("Spatial sweep preserves all three pairings and source ordering across matched and active edits", "[merge]") {
+    const std::size_t groupSize = 70; // Forces sweep on each of the three bipartite pairings.
+    PolygonMesh base, ours, theirs;
+
+    // Group 0: left-add vs right-add (plus matched identical additions).
+    for (std::size_t i = 0; i < groupSize; ++i) {
+        const float x = static_cast<float>(i) * 10.0f;
+        if (i % 7 == 0) {
+            appendFace(ours, axisTri(0, x, x + 1.0f, 0.0f, 1.0f));
+            appendFace(theirs, axisTri(0, x, x + 1.0f, 0.0f, 1.0f));
+        } else {
+            appendFace(ours, axisTri(0, x, x + 1.0f, 0.0f, 1.0f));
+            const float shift = (i % 2 == 0) ? 0.5f : 3.0f;
+            appendFace(theirs, axisTri(0, x + shift, x + shift + 1.0f, 0.0f, 1.0f));
+        }
+    }
+
+    // Group 1: left-add vs right-remove (plus discarded identical removals).
+    for (std::size_t i = 0; i < groupSize; ++i) {
+        const float x = 1000.0f + static_cast<float>(i) * 10.0f;
+        appendFace(base, axisTri(0, x, x + 1.0f, 0.0f, 1.0f));
+        if (i % 5 == 0) {
+            // Removed on both sides -> discarded, must not conflict.
+            appendFace(ours, axisTri(0, x + 4.0f, x + 5.0f, 0.0f, 1.0f));
+        } else {
+            // Kept by ours, removed by theirs -> right remove.
+            appendFace(ours, axisTri(0, x, x + 1.0f, 0.0f, 1.0f));
+            const float shift = (i % 3 == 0) ? 1.0f : 3.0f; // Touching when i % 3 == 0.
+            appendFace(ours, axisTri(0, x + shift, x + shift + 1.0f, 0.0f, 1.0f));
+        }
+    }
+
+    // Group 2: left-remove vs right-add.
+    for (std::size_t i = 0; i < groupSize; ++i) {
+        const float x = 2000.0f + static_cast<float>(i) * 10.0f;
+        appendFace(base, axisTri(0, x, x + 1.0f, 0.0f, 1.0f));
+        // Kept by theirs, removed by ours -> left remove.
+        appendFace(theirs, axisTri(0, x, x + 1.0f, 0.0f, 1.0f));
+        const float shift = (i % 4 == 0) ? 0.25f : 3.5f;
+        appendFace(theirs, axisTri(0, x + shift, x + shift + 1.0f, 0.0f, 1.0f));
+    }
+
+    TrackedMergeCase merge(std::move(base), std::move(ours), std::move(theirs));
+    requireMatchesOracle(merge);
+    REQUIRE_FALSE(merge.session.getOurAddedFaces().sources.empty());
+    REQUIRE_FALSE(merge.session.getOurRemovedFaces().sources.empty());
+    REQUIRE_FALSE(merge.session.getTheirAddedFaces().sources.empty());
+    REQUIRE_FALSE(merge.session.getTheirRemovedFaces().sources.empty());
+    REQUIRE_FALSE(merge.session.getOurBaseFaces().sources.empty());
+    REQUIRE_FALSE(merge.session.getTheirBaseFaces().sources.empty());
+}
+
+TEST_CASE("Spatial sweep matches oracle on non-finite coordinates passed directly to session", "[merge]") {
+    const std::size_t count = 70;
+    const float inf = std::numeric_limits<float>::infinity();
+    std::vector<std::array<float, 3>> baseVerts, leftVerts, rightVerts;
+    std::vector<std::vector<std::size_t>> empty, leftAdded, rightAdded;
+
+    auto pushTri = [](std::vector<std::array<float, 3>>& verts, std::vector<std::vector<std::size_t>>& faces,
+                      const std::array<std::array<float, 3>, 3>& tri) {
+        const auto start = verts.size();
+        for (const auto& v : tri) verts.push_back(v);
+        faces.push_back({start, start + 1, start + 2});
+    };
+
+    for (std::size_t i = 0; i < count; ++i) {
+        const float x = static_cast<float>(i) * 5.0f;
+        if (i == count - 1) {
+            pushTri(leftVerts, leftAdded, {{{inf, 0.0f, 0.0f}, {inf, 1.0f, 0.0f}, {inf, 0.0f, 1.0f}}});
+        } else {
+            pushTri(leftVerts, leftAdded, axisTri(0, x, x + 1.0f, 0.0f, 1.0f));
+        }
+        const float shift = (i % 2 == 0) ? 0.5f : 2.5f;
+        pushTri(rightVerts, rightAdded, axisTri(0, x + shift, x + shift + 1.0f, 0.0f, 1.0f));
+    }
+
+    ComparisonSession session({&baseVerts, &leftVerts, &rightVerts},
+                              {&empty, &leftAdded, &empty, &empty, &rightAdded, &empty}, "merge");
+
+    std::vector<bool> expectLeft(count, false), expectRight(count, false);
+    for (std::size_t i = 0; i < count; ++i) {
+        const AABB lb = getFaceBox(leftAdded[i], leftVerts);
+        for (std::size_t j = 0; j < count; ++j) {
+            if (boxesOverlap(lb, getFaceBox(rightAdded[j], rightVerts))) {
+                expectLeft[i] = true;
+                expectRight[j] = true;
+            }
+        }
+    }
+    std::vector<std::vector<std::size_t>> expectedOurAdded, expectedTheirAdded;
+    for (std::size_t i = 0; i < count; ++i) {
+        if (expectLeft[i]) expectedOurAdded.push_back(leftAdded[i]);
+        if (expectRight[i]) expectedTheirAdded.push_back(rightAdded[i]);
+    }
+
+    REQUIRE(session.getOurAddedIndices() == expectedOurAdded);
+    REQUIRE(session.getTheirAddedIndices() == expectedTheirAdded);
+    REQUIRE(expectedOurAdded.size() == count / 2);
+}
+
+TEST_CASE("Spatial sweep keeps pairwise fallback for imbalanced groups and matches oracle", "[merge]") {
+    PolygonMesh ours, theirs;
+    appendFace(ours, axisTri(0, 5.0f, 15.0f, 0.0f, 1.0f));
+    appendFace(ours, axisTri(0, 50.0f, 52.0f, 0.0f, 1.0f));
+    for (std::size_t i = 0; i < 80; ++i) {
+        const float x = static_cast<float>(i) * 2.0f;
+        appendFace(theirs, axisTri(0, x, x + 1.0f, 0.0f, 1.0f));
+    }
+
+    TrackedMergeCase merge({}, std::move(ours), std::move(theirs));
+    requireMatchesOracle(merge);
+    REQUIRE(merge.session.getOurAddedFaces().sources == std::vector<std::size_t>{0, 1});
 }
