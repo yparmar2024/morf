@@ -43,6 +43,7 @@ namespace Morf {
     uniform sampler2D texture0;
     uniform vec4 colDiffuse;
     uniform vec4 changeTint;
+    uniform float useMaterials;
     uniform vec4 ambient;
     uniform vec3 lightPos;
     uniform vec4 lightColor;
@@ -52,9 +53,13 @@ namespace Morf {
         vec3 lightDir = normalize(lightPos);
         float diff = abs(dot(normal, lightDir));
         vec4 texel = texture(texture0, fragTexCoord);
-        vec4 surface = texel * fragColor * colDiffuse;
-        vec3 tinted = mix(surface.rgb, changeTint.rgb, changeTint.a);
-        finalColor = vec4(tinted * (ambient.rgb + diff * lightColor.rgb), surface.a);
+        vec4 material = fragColor * colDiffuse;
+        vec4 surface = texel * material;
+        // Neutral gray matches MaterialPreview's fallback diffuse color, ignoring texture alpha when off.
+        vec3 baseColor = mix(vec3(0.72), surface.rgb, useMaterials);
+        float baseAlpha = mix(material.a, surface.a, useMaterials);
+        vec3 tinted = mix(baseColor, changeTint.rgb, changeTint.a);
+        finalColor = vec4(tinted * (ambient.rgb + diff * lightColor.rgb), baseAlpha);
     }
     )";
 
@@ -522,6 +527,7 @@ namespace Morf {
     void MeshRenderer::drawGroup(const RenderGroup& group, Change change) const {
         if (group.model.meshCount == 0) return;
         if (preview_) {
+            const float useMaterials = showMaterials_ ? 1.0f : 0.0f;
             float tint[4]{};
             if (showTints_ && change == Change::Added) {
                 tint[1] = 1.0f;
@@ -532,6 +538,7 @@ namespace Morf {
                 tint[1] = 0.1f;
                 tint[3] = 0.45f;
             }
+            SetShaderValue(lighting_, useMaterialsLocation_, &useMaterials, SHADER_UNIFORM_FLOAT);
             SetShaderValue(lighting_, tintLocation_, tint, SHADER_UNIFORM_VEC4);
         }
         DrawModel(group.model, {0, 0, 0}, 1.0f, WHITE);
@@ -655,11 +662,14 @@ namespace Morf {
         const float ambient[4] = {0.5f, 0.5f, 0.5f, 1.0f};
         const float lightDir[3] = {0.5f, 1.0f, 0.8f};
         const float lightCol[4] = {0.9f, 0.9f, 0.9f, 1.0f};
+        const float useMaterials = 1.0f;
 
         SetShaderValue(lighting_, GetShaderLocation(lighting_, "ambient"), ambient, SHADER_UNIFORM_VEC4);
         SetShaderValue(lighting_, GetShaderLocation(lighting_, "lightPos"), lightDir, SHADER_UNIFORM_VEC3);
         SetShaderValue(lighting_, GetShaderLocation(lighting_, "lightColor"), lightCol, SHADER_UNIFORM_VEC4);
         tintLocation_ = GetShaderLocation(lighting_, "changeTint");
+        useMaterialsLocation_ = GetShaderLocation(lighting_, "useMaterials");
+        SetShaderValue(lighting_, useMaterialsLocation_, &useMaterials, SHADER_UNIFORM_FLOAT);
         // Leave a little depth separation for the coplanar polygon outlines.
         const float depthBias = preview_ ? 0.0000005f : 0.0f;
         SetShaderValue(lighting_, GetShaderLocation(lighting_, "depthBias"), &depthBias, SHADER_UNIFORM_FLOAT);

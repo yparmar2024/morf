@@ -32,7 +32,9 @@ namespace Morf {
             Shader lighting_{};
             std::optional<BoundingBox> bounds_;
             int tintLocation_ = -1;
+            int useMaterialsLocation_ = -1;
             bool showTints_ = true;
+            bool showMaterials_ = true;
 
             std::optional<BoundingBox> computeBounds() const;
             const Texture2D* loadTexture(const std::filesystem::path& path);
@@ -51,6 +53,9 @@ namespace Morf {
             void createModels(const ComparisonSession& session);
             std::optional<BoundingBox> bounds() const { return bounds_; }
             void setShowTints(bool show) { showTints_ = show; }
+            void setShowMaterials(bool show) {
+                if (preview_) showMaterials_ = show;
+            }
             void drawFullView() const;
             void drawLeftView() const;
             void drawRightView() const;
