@@ -6,6 +6,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <utility>
 #include <vector>
@@ -17,6 +18,19 @@ namespace Morf {
                     std::vector<std::vector<std::size_t>> indices;
                     std::vector<std::size_t> sources;
             };
+
+            enum class FaceBucket : std::size_t {
+                CommonBase = 0,
+                OurBase,
+                TheirBase,
+                OurAdds,
+                OurRemoves,
+                TheirAdds,
+                TheirRemoves,
+                Count
+            };
+            static constexpr std::size_t faceBucketCount = static_cast<std::size_t>(FaceBucket::Count);
+            using FaceRevisions = std::array<std::uint64_t, faceBucketCount>;
 
         private:
             struct FaceList : Faces {
@@ -41,7 +55,11 @@ namespace Morf {
             FaceList activeRightRemoves_;
 
             const std::string mode_;
+            std::uint64_t sessionId_ = 0;
+            FaceRevisions revisions_{};
             int selected_ = 0;
+
+            void bumpRevision(FaceBucket bucket) noexcept { ++revisions_[static_cast<std::size_t>(bucket)]; }
 
         public:
             // Vertex vectors are borrowed: keep them alive and unchanged for the session's lifetime.
@@ -64,6 +82,8 @@ namespace Morf {
                            : false;
             }
             const std::string& getMode() const { return mode_; }
+            std::uint64_t getSessionId() const noexcept { return sessionId_; }
+            const FaceRevisions& getFaceRevisions() const noexcept { return revisions_; }
             int getSelectedIndex() const { return selected_; }
 
             const std::vector<std::array<float, 3>>& getBaseVertices() const { return baseVertices_; }

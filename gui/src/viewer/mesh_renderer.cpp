@@ -5,6 +5,7 @@
 #include "raymath.h"
 #include "tesselator.h"
 
+#include <algorithm>
 #include <climits>
 #include <cmath>
 #include <cstring>
@@ -64,6 +65,8 @@ namespace Morf {
             const auto canonical = std::filesystem::weakly_canonical(path, ec);
             return (ec ? path.lexically_normal() : canonical).string();
         }
+
+        unsigned char colorChannel(float value) { return static_cast<unsigned char>(std::lround(value * 255.0f)); }
     } // namespace
 
     static ::Model buildModel(const std::vector<std::array<float, 3>>& vertices,
@@ -71,9 +74,13 @@ namespace Morf {
                               const std::vector<Color>& faceColors,
                               const std::vector<const Texture2D*>& faceTextures = {},
                               const std::vector<MaterialPreview::FaceRef>& faceSources = {},
-                              const MaterialPreview* preview = nullptr) {
-        if (indices.empty()) return {0};
-        for (const auto& face : indices) {
+                              const MaterialPreview* preview = nullptr, std::size_t start = 0,
+                              std::size_t end = std::numeric_limits<std::size_t>::max()) {
+        end = std::min(end, indices.size());
+        if (start >= end) return {0};
+        const std::size_t faceCount = end - start;
+        for (std::size_t i = start; i < end; ++i) {
+            const auto& face = indices[i];
             if (face.size() < 3 || face.size() > static_cast<std::size_t>(INT_MAX / 3))
                 throw std::runtime_error("Invalid face size for rendering.");
             for (auto index : face)
@@ -88,12 +95,12 @@ namespace Morf {
         std::vector<TextureBucket> buckets;
         if (faceTextures.empty()) {
             TextureBucket all;
-            all.faces.reserve(indices.size());
-            for (std::size_t face = 0; face < indices.size(); ++face) all.faces.push_back(face);
+            all.faces.reserve(faceCount);
+            for (std::size_t face = 0; face < faceCount; ++face) all.faces.push_back(face);
             buckets.push_back(std::move(all));
         } else {
             std::unordered_map<const Texture2D*, std::size_t> bucketIndex;
-            for (std::size_t face = 0; face < indices.size(); ++face) {
+            for (std::size_t face = 0; face < faceCount; ++face) {
                 const Texture2D* tex = faceTextures[face];
                 auto [it, inserted] = bucketIndex.emplace(tex, buckets.size());
                 if (inserted) buckets.push_back({tex, {}});
@@ -201,7 +208,7 @@ namespace Morf {
             const bool isTextured = bucket.texture != nullptr;
 
             for (std::size_t face : bucket.faces) {
-                const auto& contour = indices[face];
+                const auto& contour = indices[start + face];
                 const Color baseColor = faceColors.empty() ? WHITE : faceColors[face];
                 // Preserve authored texture colors rather than multiplying by Kd.
                 const Color diffuse = isTextured ? Color{255, 255, 255, baseColor.a} : baseColor;
@@ -383,6 +390,173 @@ namespace Morf {
         return &*it->second;
     }
 
+    bool MeshRenderer::commonBasePrefixMatchesSide(const ComparisonSession& session, std::size_t count,
+                                                   ModelSide side) const {
+        if (!preview_) return true;
+        const auto& faces = session.getCommonBaseFaces();
+        if (count > faces.indices.size() || count > faces.sources.size()) return false;
+
+        const bool tryTextures = preview_->hasAnyDiffuseMaps();
+        struct PathInfo {
+                std::string key;
+                const Texture2D* texture = nullptr;
+                bool lookedUp = false;
+        };
+        std::unordered_map<const std::filesystem::path*, PathInfo> pathCache;
+        const auto resolvePath = [&](const std::filesystem::path* mapPath, bool lookupTexture) -> const PathInfo& {
+            auto& info = pathCache[mapPath];
+            if (info.key.empty()) info.key = canonicalTextureKey(*mapPath);
+            if (lookupTexture && !info.lookedUp) {
+                const auto it = textureCache_.find(info.key);
+                info.texture = (it != textureCache_.end() && it->second) ? &*it->second : nullptr;
+                info.lookedUp = true;
+            }
+            return info;
+        };
+
+        const auto& baseTexCoords = preview_->faceTexCoords(ModelSide::Base);
+        for (std::size_t faceIdx = 0; faceIdx < count; ++faceIdx) {
+            const std::size_t source = faces.sources[faceIdx];
+            const MaterialPreview::FaceRef baseRef{ModelSide::Base, source};
+            const MaterialPreview::FaceRef sideRef = preview_->commonFace(side, source);
+            if (baseRef.side == sideRef.side && baseRef.sourceFace == sideRef.sourceFace) continue;
+
+            const std::size_t cornerCount = faces.indices[faceIdx].size();
+            const std::filesystem::path* baseMap = nullptr;
+            const std::filesystem::path* sideMap = nullptr;
+            bool baseHasTex = false;
+            bool sideHasTex = false;
+            if (tryTextures) {
+                baseMap = preview_->diffuseMap(baseRef.side, baseRef.sourceFace);
+                if (baseMap && baseTexCoords.hasFullFace(baseRef.sourceFace) &&
+                    baseTexCoords.cornerCount(baseRef.sourceFace) == cornerCount) {
+                    baseHasTex = true;
+                }
+                sideMap = preview_->diffuseMap(sideRef.side, sideRef.sourceFace);
+                const auto& sideTexCoords = preview_->faceTexCoords(sideRef.side);
+                if (sideMap && sideTexCoords.hasFullFace(sideRef.sourceFace) &&
+                    sideTexCoords.cornerCount(sideRef.sourceFace) == cornerCount) {
+                    sideHasTex = true;
+                }
+            }
+
+            if (baseHasTex != sideHasTex) return false;
+            if (baseHasTex) {
+                const auto& sideInfo = resolvePath(sideMap, true);
+                const bool samePath = (baseMap == sideMap) || (resolvePath(baseMap, false).key == sideInfo.key);
+                if (!samePath) return false;
+                if (sideInfo.texture) {
+                    const auto& sideTexCoords = preview_->faceTexCoords(sideRef.side);
+                    for (std::size_t k = 0; k < cornerCount; ++k) {
+                        const auto a = baseTexCoords.corner(baseRef.sourceFace, k);
+                        const auto b = sideTexCoords.corner(sideRef.sourceFace, k);
+                        if (a.u != b.u || a.v != b.v) return false;
+                    }
+                    continue;
+                }
+                // Texture failed to load on this path; fall back to comparing Kd colors below.
+            }
+
+            const auto baseRgb = preview_->color(baseRef.side, baseRef.sourceFace);
+            const auto sideRgb = preview_->color(sideRef.side, sideRef.sourceFace);
+            if (colorChannel(baseRgb.r) != colorChannel(sideRgb.r) ||
+                colorChannel(baseRgb.g) != colorChannel(sideRgb.g) ||
+                colorChannel(baseRgb.b) != colorChannel(sideRgb.b)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    MeshRenderer::RenderGroup MeshRenderer::buildGroup(const std::vector<std::array<float, 3>>& vertices,
+                                                       const ComparisonSession::Faces& faces, ModelSide side,
+                                                       Change change, bool common, bool overlay, std::size_t start,
+                                                       std::size_t end) {
+        RenderGroup group;
+        end = std::min(end, faces.indices.size());
+        if (start >= end) return group;
+        const std::size_t count = end - start;
+
+        std::vector<Color> colors;
+        std::vector<const Texture2D*> textures;
+        std::vector<MaterialPreview::FaceRef> sources;
+        Color defaultColor = LIGHTGRAY;
+        if (preview_) {
+            const bool tryTextures = preview_->hasAnyDiffuseMaps();
+            bool anyTextured = false;
+            colors.reserve(count);
+            if (tryTextures) {
+                textures.reserve(count);
+                sources.reserve(count);
+            }
+            for (std::size_t faceIdx = start; faceIdx < end; ++faceIdx) {
+                const std::size_t source = faces.sources[faceIdx];
+                const MaterialPreview::FaceRef ref =
+                    common ? preview_->commonFace(side, source) : MaterialPreview::FaceRef{side, source};
+                const auto rgb = preview_->color(ref.side, ref.sourceFace);
+                colors.push_back({colorChannel(rgb.r), colorChannel(rgb.g), colorChannel(rgb.b),
+                                  static_cast<unsigned char>(overlay ? 195 : 255)});
+                if (tryTextures) {
+                    const Texture2D* tex = nullptr;
+                    if (const auto* mapPath = preview_->diffuseMap(ref.side, ref.sourceFace)) {
+                        const auto& faceTexCoords = preview_->faceTexCoords(ref.side);
+                        if (faceTexCoords.hasFullFace(ref.sourceFace) &&
+                            faceTexCoords.cornerCount(ref.sourceFace) == faces.indices[faceIdx].size()) {
+                            tex = loadTexture(*mapPath);
+                        }
+                    }
+                    if (tex) anyTextured = true;
+                    textures.push_back(tex);
+                    sources.push_back(ref);
+                }
+            }
+            if (!anyTextured) {
+                textures.clear();
+                sources.clear();
+            }
+            defaultColor = WHITE;
+            if (change != Change::None) {
+                // Use polygon boundaries so internal tessellation edges stay hidden.
+                for (std::size_t faceIdx = start; faceIdx < end; ++faceIdx) {
+                    const auto& face = faces.indices[faceIdx];
+                    for (std::size_t i = 0; i < face.size(); ++i) {
+                        const auto& a = vertices[face[i]];
+                        const auto& b = vertices[face[(i + 1) % face.size()]];
+                        const Vector3 startPt{a[0], a[1], a[2]}, endPt{b[0], b[1], b[2]};
+                        if (change == Change::Removed) {
+                            for (int dash = 0; dash < 4; ++dash) {
+                                group.outline.push_back(Vector3Lerp(startPt, endPt, dash / 4.0f));
+                                group.outline.push_back(Vector3Lerp(startPt, endPt, (dash + 0.55f) / 4.0f));
+                            }
+                        } else {
+                            group.outline.push_back(startPt);
+                            group.outline.push_back(endPt);
+                        }
+                    }
+                }
+            }
+        } else if (change == Change::Added) {
+            defaultColor = {0, 255, 0, 180};
+        } else if (change == Change::Removed) {
+            defaultColor = {255, 0, 0, 180};
+        }
+
+        group.model =
+            buildModel(vertices, faces.indices, defaultColor, colors, textures, sources, preview_, start, end);
+        if (preview_ || change == Change::None) {
+            for (int i = 0; i < group.model.materialCount; ++i) group.model.materials[i].shader = lighting_;
+        }
+        if (group.model.meshCount > 0) group.bounds = GetModelBoundingBox(group.model);
+        return group;
+    }
+
+    void MeshRenderer::rebuildDelta(CachedCommonGroup& target, const std::vector<std::array<float, 3>>& vertices,
+                                    const ComparisonSession::Faces& faces, ModelSide side, Change change, bool common) {
+        RenderGroup next = buildGroup(vertices, faces, side, change, common, false, target.prefixCount);
+        unloadGroup(target.delta);
+        target.delta = std::move(next);
+    }
+
     void MeshRenderer::unloadTextures() {
         for (auto& [key, texture] : textureCache_) {
             if (texture && texture->id != 0) UnloadTexture(*texture);
@@ -394,108 +568,162 @@ namespace Morf {
         unloadModels();
         initLighting();
 
-        const auto buildGroup = [&](const auto& vertices, const ComparisonSession::Faces& faces, ModelSide side,
-                                    Change change, bool common = false, bool overlay = false) {
-            RenderGroup group;
-            std::vector<Color> colors;
-            std::vector<const Texture2D*> textures;
-            std::vector<MaterialPreview::FaceRef> sources;
-            Color defaultColor = LIGHTGRAY;
-            if (preview_) {
-                const auto channel = [](float value) {
-                    return static_cast<unsigned char>(std::lround(value * 255.0f));
-                };
-                const bool tryTextures = preview_->hasAnyDiffuseMaps();
-                bool anyTextured = false;
-                colors.reserve(faces.sources.size());
-                if (tryTextures) {
-                    textures.reserve(faces.sources.size());
-                    sources.reserve(faces.sources.size());
-                }
-                for (std::size_t faceIdx = 0; faceIdx < faces.sources.size(); ++faceIdx) {
-                    const std::size_t source = faces.sources[faceIdx];
-                    const MaterialPreview::FaceRef ref = common ? preview_->commonFace(side, source)
-                                                                : MaterialPreview::FaceRef{side, source};
-                    const auto rgb = preview_->color(ref.side, ref.sourceFace);
-                    colors.push_back({channel(rgb.r), channel(rgb.g), channel(rgb.b),
-                                      static_cast<unsigned char>(overlay ? 195 : 255)});
-                    if (tryTextures) {
-                        const Texture2D* tex = nullptr;
-                        if (const auto* mapPath = preview_->diffuseMap(ref.side, ref.sourceFace)) {
-                            const auto& faceTexCoords = preview_->faceTexCoords(ref.side);
-                            if (faceTexCoords.hasFullFace(ref.sourceFace) &&
-                                faceTexCoords.cornerCount(ref.sourceFace) == faces.indices[faceIdx].size()) {
-                                tex = loadTexture(*mapPath);
-                            }
-                        }
-                        if (tex) anyTextured = true;
-                        textures.push_back(tex);
-                        sources.push_back(ref);
-                    }
-                }
-                if (!anyTextured) {
-                    textures.clear();
-                    sources.clear();
-                }
-                defaultColor = WHITE;
-                if (change != Change::None) {
-                    // Use polygon boundaries so internal tessellation edges stay hidden.
-                    for (const auto& face : faces.indices) {
-                        for (std::size_t i = 0; i < face.size(); ++i) {
-                            const auto& a = vertices[face[i]];
-                            const auto& b = vertices[face[(i + 1) % face.size()]];
-                            const Vector3 start{a[0], a[1], a[2]}, end{b[0], b[1], b[2]};
-                            if (change == Change::Removed) {
-                                for (int dash = 0; dash < 4; ++dash) {
-                                    group.outline.push_back(Vector3Lerp(start, end, dash / 4.0f));
-                                    group.outline.push_back(Vector3Lerp(start, end, (dash + 0.55f) / 4.0f));
-                                }
-                            } else {
-                                group.outline.push_back(start);
-                                group.outline.push_back(end);
-                            }
-                        }
-                    }
-                }
-            } else if (change == Change::Added) {
-                defaultColor = {0, 255, 0, 180};
-            } else if (change == Change::Removed) {
-                defaultColor = {255, 0, 0, 180};
-            }
+        const auto& base = session.getBaseVertices();
+        const auto& ours = session.getOurVertices();
+        const auto& theirs = session.getTheirVertices();
+        const auto& commonFaces = session.getCommonBaseFaces();
+        const auto& ourBaseFaces = session.getOurBaseFaces();
+        const auto& theirBaseFaces = session.getTheirBaseFaces();
+        const auto accepted = preview_ ? Change::Added : Change::None;
 
-            group.model = buildModel(vertices, faces.indices, defaultColor, colors, textures, sources, preview_);
-            if (preview_ || change == Change::None) {
-                for (int i = 0; i < group.model.materialCount; ++i) group.model.materials[i].shader = lighting_;
-            }
-            return group;
+        if (preview_ && !session.isResolved()) {
+            leftBaseCommon_.primary = buildGroup(base, commonFaces, ModelSide::Ours, Change::None, true);
+            leftBaseCommon_.prefixCount = commonFaces.indices.size();
+            rightBaseCommon_.primary = buildGroup(base, commonFaces, ModelSide::Theirs, Change::None, true);
+            rightBaseCommon_.prefixCount = commonFaces.indices.size();
+        } else {
+            const auto side = session.getMode() == "diff" ? ModelSide::Theirs : ModelSide::Base;
+            baseCommon_.primary = buildGroup(base, commonFaces, side, Change::None, true);
+            baseCommon_.prefixCount = commonFaces.indices.size();
+        }
+        ourCommon_.primary = buildGroup(ours, ourBaseFaces, ModelSide::Ours, accepted);
+        ourCommon_.prefixCount = ourBaseFaces.indices.size();
+        theirCommon_.primary = buildGroup(theirs, theirBaseFaces, ModelSide::Theirs, accepted);
+        theirCommon_.prefixCount = theirBaseFaces.indices.size();
+        ourAdds_ = buildGroup(ours, session.getOurAddedFaces(), ModelSide::Ours, Change::Added, false, true);
+        ourRemoves_ = buildGroup(base, session.getOurRemovedFaces(), ModelSide::Base, Change::Removed, false, true);
+        theirAdds_ = buildGroup(theirs, session.getTheirAddedFaces(), ModelSide::Theirs, Change::Added, false, true);
+        theirRemoves_ = buildGroup(base, session.getTheirRemovedFaces(), ModelSide::Base, Change::Removed, false, true);
+
+        cachedSessionId_ = session.getSessionId();
+        cachedResolved_ = session.isResolved();
+        cachedRevisions_ = session.getFaceRevisions();
+        hasCache_ = true;
+        bounds_ = computeBounds();
+    }
+
+    void MeshRenderer::updateModels(const ComparisonSession& session) {
+        const auto& commonFaces = session.getCommonBaseFaces();
+        const auto& ourBaseFaces = session.getOurBaseFaces();
+        const auto& theirBaseFaces = session.getTheirBaseFaces();
+        const bool resolved = session.isResolved();
+
+        if (!hasCache_ || cachedSessionId_ != session.getSessionId() || (preview_ && cachedResolved_ && !resolved) ||
+            ourCommon_.prefixCount > ourBaseFaces.indices.size() ||
+            theirCommon_.prefixCount > theirBaseFaces.indices.size() ||
+            (preview_ && !cachedResolved_ ? (leftBaseCommon_.prefixCount > commonFaces.indices.size() ||
+                                             rightBaseCommon_.prefixCount > commonFaces.indices.size())
+                                          : (baseCommon_.prefixCount > commonFaces.indices.size()))) {
+            createModels(session);
+            return;
+        }
+
+        initLighting();
+        const auto& revs = session.getFaceRevisions();
+        const auto changed = [&](ComparisonSession::FaceBucket bucket) {
+            const auto i = static_cast<std::size_t>(bucket);
+            return revs[i] != cachedRevisions_[i];
+        };
+        const auto markSynced = [&](ComparisonSession::FaceBucket bucket) {
+            const auto i = static_cast<std::size_t>(bucket);
+            cachedRevisions_[i] = revs[i];
         };
 
         const auto& base = session.getBaseVertices();
         const auto& ours = session.getOurVertices();
         const auto& theirs = session.getTheirVertices();
         const auto accepted = preview_ ? Change::Added : Change::None;
-        if (preview_ && !session.isResolved()) {
-            leftBaseCommon_ = buildGroup(base, session.getCommonBaseFaces(), ModelSide::Ours, Change::None, true);
-            rightBaseCommon_ = buildGroup(base, session.getCommonBaseFaces(), ModelSide::Theirs, Change::None, true);
-        } else {
+        bool anyChanged = false;
+
+        if (preview_ && !resolved) {
+            if (changed(ComparisonSession::FaceBucket::CommonBase)) {
+                rebuildDelta(leftBaseCommon_, base, commonFaces, ModelSide::Ours, Change::None, true);
+                rebuildDelta(rightBaseCommon_, base, commonFaces, ModelSide::Theirs, Change::None, true);
+                markSynced(ComparisonSession::FaceBucket::CommonBase);
+                anyChanged = true;
+            }
+        } else if (preview_ && !cachedResolved_ && resolved) {
             const auto side = session.getMode() == "diff" ? ModelSide::Theirs : ModelSide::Base;
-            baseCommon_ = buildGroup(base, session.getCommonBaseFaces(), side, Change::None, true);
+            const bool reuseOurs = side == ModelSide::Base && leftBaseCommon_.prefixCount > 0 &&
+                                   commonBasePrefixMatchesSide(session, leftBaseCommon_.prefixCount, ModelSide::Ours);
+            const bool reuseTheirs =
+                !reuseOurs && side == ModelSide::Base && rightBaseCommon_.prefixCount > 0 &&
+                commonBasePrefixMatchesSide(session, rightBaseCommon_.prefixCount, ModelSide::Theirs);
+
+            if (reuseOurs || reuseTheirs) {
+                CachedCommonGroup& donor = reuseOurs ? leftBaseCommon_ : rightBaseCommon_;
+                CachedCommonGroup& other = reuseOurs ? rightBaseCommon_ : leftBaseCommon_;
+                RenderGroup nextDelta =
+                    buildGroup(base, commonFaces, side, Change::None, true, false, donor.prefixCount);
+                unloadCachedGroup(other);
+                unloadGroup(donor.delta);
+                unloadCachedGroup(baseCommon_);
+                baseCommon_.primary = std::move(donor.primary);
+                baseCommon_.prefixCount = donor.prefixCount;
+                baseCommon_.delta = std::move(nextDelta);
+                donor.primary = {};
+                donor.prefixCount = 0;
+            } else {
+                RenderGroup nextBase = buildGroup(base, commonFaces, side, Change::None, true);
+                unloadCachedGroup(leftBaseCommon_);
+                unloadCachedGroup(rightBaseCommon_);
+                unloadCachedGroup(baseCommon_);
+                baseCommon_.primary = std::move(nextBase);
+                baseCommon_.prefixCount = commonFaces.indices.size();
+            }
+            cachedResolved_ = true;
+            markSynced(ComparisonSession::FaceBucket::CommonBase);
+            anyChanged = true;
+        } else if (changed(ComparisonSession::FaceBucket::CommonBase)) {
+            const auto side = session.getMode() == "diff" ? ModelSide::Theirs : ModelSide::Base;
+            rebuildDelta(baseCommon_, base, commonFaces, side, Change::None, true);
+            markSynced(ComparisonSession::FaceBucket::CommonBase);
+            anyChanged = true;
         }
-        ourCommon_ = buildGroup(ours, session.getOurBaseFaces(), ModelSide::Ours, accepted);
-        theirCommon_ = buildGroup(theirs, session.getTheirBaseFaces(), ModelSide::Theirs, accepted);
-        ourAdds_ = buildGroup(ours, session.getOurAddedFaces(), ModelSide::Ours, Change::Added, false, true);
-        ourRemoves_ = buildGroup(base, session.getOurRemovedFaces(), ModelSide::Base, Change::Removed, false, true);
-        theirAdds_ = buildGroup(theirs, session.getTheirAddedFaces(), ModelSide::Theirs, Change::Added, false, true);
-        theirRemoves_ = buildGroup(base, session.getTheirRemovedFaces(), ModelSide::Base, Change::Removed, false, true);
-        bounds_ = computeBounds();
+
+        if (changed(ComparisonSession::FaceBucket::OurBase)) {
+            rebuildDelta(ourCommon_, ours, ourBaseFaces, ModelSide::Ours, accepted, false);
+            markSynced(ComparisonSession::FaceBucket::OurBase);
+            anyChanged = true;
+        }
+        if (changed(ComparisonSession::FaceBucket::TheirBase)) {
+            rebuildDelta(theirCommon_, theirs, theirBaseFaces, ModelSide::Theirs, accepted, false);
+            markSynced(ComparisonSession::FaceBucket::TheirBase);
+            anyChanged = true;
+        }
+
+        const auto rebuildActive = [&](RenderGroup& target, const std::vector<std::array<float, 3>>& vertices,
+                                       const ComparisonSession::Faces& faces, ModelSide side, Change change,
+                                       ComparisonSession::FaceBucket bucket) {
+            if (!changed(bucket)) return;
+            RenderGroup next = buildGroup(vertices, faces, side, change, false, true);
+            unloadGroup(target);
+            target = std::move(next);
+            markSynced(bucket);
+            anyChanged = true;
+        };
+
+        rebuildActive(ourAdds_, ours, session.getOurAddedFaces(), ModelSide::Ours, Change::Added,
+                      ComparisonSession::FaceBucket::OurAdds);
+        rebuildActive(ourRemoves_, base, session.getOurRemovedFaces(), ModelSide::Base, Change::Removed,
+                      ComparisonSession::FaceBucket::OurRemoves);
+        rebuildActive(theirAdds_, theirs, session.getTheirAddedFaces(), ModelSide::Theirs, Change::Added,
+                      ComparisonSession::FaceBucket::TheirAdds);
+        rebuildActive(theirRemoves_, base, session.getTheirRemovedFaces(), ModelSide::Base, Change::Removed,
+                      ComparisonSession::FaceBucket::TheirRemoves);
+
+        cachedResolved_ = resolved;
+        if (anyChanged) bounds_ = computeBounds();
     }
 
     std::optional<BoundingBox> MeshRenderer::computeBounds() const {
         std::optional<BoundingBox> bounds;
-        for (const auto* group : {&baseCommon_, &leftBaseCommon_, &rightBaseCommon_, &ourCommon_, &theirCommon_,
-                                  &ourAdds_, &ourRemoves_, &theirAdds_, &theirRemoves_}) {
-            if (group->model.meshCount == 0) continue;
-            const auto box = GetModelBoundingBox(group->model);
+        for (const auto* group :
+             {&baseCommon_.primary, &baseCommon_.delta, &leftBaseCommon_.primary, &leftBaseCommon_.delta,
+              &rightBaseCommon_.primary, &rightBaseCommon_.delta, &ourCommon_.primary, &ourCommon_.delta,
+              &theirCommon_.primary, &theirCommon_.delta, &ourAdds_, &ourRemoves_, &theirAdds_, &theirRemoves_}) {
+            if (!group->bounds) continue;
+            const auto& box = *group->bounds;
             if (bounds) {
                 bounds->min = Vector3Min(bounds->min, box.min);
                 bounds->max = Vector3Max(bounds->max, box.max);
@@ -524,19 +752,27 @@ namespace Morf {
         DrawModel(group.model, {0, 0, 0}, 1.0f, WHITE);
     }
 
-    void MeshRenderer::drawOutlines(const RenderGroup& accepted, const RenderGroup& added,
+    void MeshRenderer::drawOutline(const RenderGroup& group) const {
+        const auto& lines = group.outline;
+        for (std::size_t i = 0; i < lines.size(); i += 2) DrawLine3D(lines[i], lines[i + 1], GRAY);
+    }
+
+    void MeshRenderer::drawOutlines(const CachedCommonGroup& accepted, const RenderGroup& added,
                                     const RenderGroup& removed) const {
         if (!preview_) return;
-        for (const auto* group : {&accepted, &added, &removed}) {
-            const auto& lines = group->outline;
-            for (std::size_t i = 0; i < lines.size(); i += 2) DrawLine3D(lines[i], lines[i + 1], GRAY);
-        }
+        drawOutline(accepted.primary);
+        drawOutline(accepted.delta);
+        drawOutline(added);
+        drawOutline(removed);
     }
 
     void MeshRenderer::drawFullView() const {
-        drawGroup(baseCommon_);
-        drawGroup(ourCommon_, Change::Added);
-        drawGroup(theirCommon_, Change::Added);
+        drawGroup(baseCommon_.primary);
+        drawGroup(baseCommon_.delta);
+        drawGroup(ourCommon_.primary, Change::Added);
+        drawGroup(ourCommon_.delta, Change::Added);
+        drawGroup(theirCommon_.primary, Change::Added);
+        drawGroup(theirCommon_.delta, Change::Added);
 
         BeginBlendMode(BLEND_ALPHA);
         drawGroup(ourAdds_, Change::Added);
@@ -549,8 +785,11 @@ namespace Morf {
     }
 
     void MeshRenderer::drawLeftView() const {
-        drawGroup(preview_ ? leftBaseCommon_ : baseCommon_);
-        drawGroup(ourCommon_, Change::Added);
+        const auto& base = preview_ ? leftBaseCommon_ : baseCommon_;
+        drawGroup(base.primary);
+        drawGroup(base.delta);
+        drawGroup(ourCommon_.primary, Change::Added);
+        drawGroup(ourCommon_.delta, Change::Added);
 
         BeginBlendMode(BLEND_ALPHA);
         drawGroup(ourAdds_, Change::Added);
@@ -560,8 +799,11 @@ namespace Morf {
     }
 
     void MeshRenderer::drawRightView() const {
-        drawGroup(preview_ ? rightBaseCommon_ : baseCommon_);
-        drawGroup(theirCommon_, Change::Added);
+        const auto& base = preview_ ? rightBaseCommon_ : baseCommon_;
+        drawGroup(base.primary);
+        drawGroup(base.delta);
+        drawGroup(theirCommon_.primary, Change::Added);
+        drawGroup(theirCommon_.delta, Change::Added);
 
         BeginBlendMode(BLEND_ALPHA);
         drawGroup(theirAdds_, Change::Added);
@@ -618,20 +860,36 @@ namespace Morf {
         if (lighting_.id) UnloadShader(lighting_);
     }
 
+    void MeshRenderer::unloadGroup(RenderGroup& group) {
+        if (group.model.meshCount) {
+            for (int i = 0; i < group.model.materialCount; ++i) {
+                if (group.model.materials[i].maps) {
+                    // Cached textures are owned by textureCache_; prevent UnloadModel from freeing them.
+                    group.model.materials[i].maps[MATERIAL_MAP_DIFFUSE].texture = Texture2D{};
+                }
+            }
+            UnloadModel(group.model);
+        }
+        group = {};
+    }
+
+    void MeshRenderer::unloadCachedGroup(CachedCommonGroup& group) {
+        unloadGroup(group.primary);
+        unloadGroup(group.delta);
+        group.prefixCount = 0;
+    }
+
     void MeshRenderer::unloadModels() {
         bounds_.reset();
-        for (auto* group : {&baseCommon_, &leftBaseCommon_, &rightBaseCommon_, &ourCommon_, &theirCommon_, &ourAdds_,
-                            &ourRemoves_, &theirAdds_, &theirRemoves_}) {
-            if (group->model.meshCount) {
-                for (int i = 0; i < group->model.materialCount; ++i) {
-                    if (group->model.materials[i].maps) {
-                        // Cached textures are owned by textureCache_; prevent UnloadModel from freeing them.
-                        group->model.materials[i].maps[MATERIAL_MAP_DIFFUSE].texture = Texture2D{};
-                    }
-                }
-                UnloadModel(group->model);
-            }
-            *group = {};
+        hasCache_ = false;
+        cachedSessionId_ = 0;
+        cachedResolved_ = false;
+        cachedRevisions_ = {};
+        for (auto* cached : {&baseCommon_, &leftBaseCommon_, &rightBaseCommon_, &ourCommon_, &theirCommon_}) {
+            unloadCachedGroup(*cached);
+        }
+        for (auto* group : {&ourAdds_, &ourRemoves_, &theirAdds_, &theirRemoves_}) {
+            unloadGroup(*group);
         }
     }
 

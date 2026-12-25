@@ -151,7 +151,7 @@ namespace Morf {
                     session.acceptOurs();
                 else
                     session.acceptTheirs();
-                renderer.createModels(session);
+                renderer.updateModels(session);
                 if (session.isResolved())
                     fitModel(renderer, false, preview != nullptr);
                 else
