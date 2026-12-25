@@ -109,6 +109,12 @@ namespace Morf {
                 buckets[it->second].faces.push_back(face);
             }
         }
+        // Record first-seen texture order before tessellation or Raylib allocations so
+        // zero-triangle faces still preserve bucket order and exceptions cannot leak model arrays.
+        if (outTextureOrder) {
+            outTextureOrder->reserve(buckets.size());
+            for (const auto& bucket : buckets) outTextureOrder->push_back(bucket.texture);
+        }
 
         ::Model model = {0};
         std::vector<Mesh> meshes;
@@ -355,10 +361,6 @@ namespace Morf {
         }
 
         for (std::size_t i = 0; i < meshes.size(); ++i) model.meshMaterial[i] = meshMaterialIndices[i];
-        if (outTextureOrder) {
-            outTextureOrder->reserve(buckets.size());
-            for (const auto& bucket : buckets) outTextureOrder->push_back(bucket.texture);
-        }
 
         cleanup.transferred = true;
         return model;
@@ -556,11 +558,61 @@ namespace Morf {
         return group;
     }
 
+    std::vector<MeshRenderer::DrawEntry> MeshRenderer::buildDrawOrder(const RenderGroup& primary,
+                                                                      const RenderGroup& delta) {
+        if (primary.textureOrder.empty() || delta.model.meshCount == 0) return {};
+
+        const auto collectRanges = [](const RenderGroup& group) {
+            std::vector<std::pair<int, int>> ranges(group.textureOrder.size(), {0, 0});
+            const auto& model = group.model;
+            for (int i = 0; i < model.meshCount;) {
+                const int mat = model.meshMaterial[i];
+                int end = i + 1;
+                while (end < model.meshCount && model.meshMaterial[end] == mat) ++end;
+                if (mat >= 0 && static_cast<std::size_t>(mat) < ranges.size())
+                    ranges[static_cast<std::size_t>(mat)] = {i, end};
+                i = end;
+            }
+            return ranges;
+        };
+
+        const auto primaryRanges = collectRanges(primary);
+        const auto deltaRanges = collectRanges(delta);
+        std::unordered_map<const Texture2D*, std::size_t> deltaBucketIndex;
+        deltaBucketIndex.reserve(delta.textureOrder.size());
+        for (std::size_t d = 0; d < delta.textureOrder.size(); ++d) {
+            deltaBucketIndex.emplace(delta.textureOrder[d], d);
+        }
+
+        std::vector<DrawEntry> order;
+        order.reserve(static_cast<std::size_t>(primary.model.meshCount + delta.model.meshCount));
+        std::vector<bool> deltaUsed(delta.textureOrder.size(), false);
+        for (std::size_t p = 0; p < primary.textureOrder.size(); ++p) {
+            const auto& [pBegin, pEnd] = primaryRanges[p];
+            if (pBegin < pEnd) order.push_back({pBegin, pEnd, static_cast<int>(p), false});
+            const auto it = deltaBucketIndex.find(primary.textureOrder[p]);
+            if (it != deltaBucketIndex.end()) {
+                const std::size_t d = it->second;
+                deltaUsed[d] = true;
+                const auto& [dBegin, dEnd] = deltaRanges[d];
+                if (dBegin < dEnd) order.push_back({dBegin, dEnd, static_cast<int>(d), true});
+            }
+        }
+        for (std::size_t d = 0; d < delta.textureOrder.size(); ++d) {
+            if (deltaUsed[d]) continue;
+            const auto& [dBegin, dEnd] = deltaRanges[d];
+            if (dBegin < dEnd) order.push_back({dBegin, dEnd, static_cast<int>(d), true});
+        }
+        return order;
+    }
+
     void MeshRenderer::rebuildDelta(CachedCommonGroup& target, const std::vector<std::array<float, 3>>& vertices,
                                     const ComparisonSession::Faces& faces, ModelSide side, Change change, bool common) {
         RenderGroup next = buildGroup(vertices, faces, side, change, common, false, target.prefixCount);
+        auto nextOrder = buildDrawOrder(target.primary, next);
         unloadGroup(target.delta);
         target.delta = std::move(next);
+        target.drawOrder = std::move(nextOrder);
     }
 
     void MeshRenderer::unloadTextures() {
@@ -661,14 +713,17 @@ namespace Morf {
                 CachedCommonGroup& other = reuseOurs ? rightBaseCommon_ : leftBaseCommon_;
                 RenderGroup nextDelta =
                     buildGroup(base, commonFaces, side, Change::None, true, false, donor.prefixCount);
+                auto nextOrder = buildDrawOrder(donor.primary, nextDelta);
                 unloadCachedGroup(other);
                 unloadGroup(donor.delta);
                 unloadCachedGroup(baseCommon_);
                 baseCommon_.primary = std::move(donor.primary);
                 baseCommon_.prefixCount = donor.prefixCount;
                 baseCommon_.delta = std::move(nextDelta);
+                baseCommon_.drawOrder = std::move(nextOrder);
                 donor.primary = {};
                 donor.prefixCount = 0;
+                donor.drawOrder.clear();
             } else {
                 RenderGroup nextBase = buildGroup(base, commonFaces, side, Change::None, true);
                 unloadCachedGroup(leftBaseCommon_);
@@ -762,40 +817,21 @@ namespace Morf {
     }
 
     void MeshRenderer::drawCachedGroup(const CachedCommonGroup& group, Change change) const {
-        if (group.delta.model.meshCount == 0) {
-            drawGroup(group.primary, change);
-            return;
-        }
-        if (group.primary.model.meshCount == 0) {
-            drawGroup(group.delta, change);
+        if (group.drawOrder.empty()) {
+            // Only bypass interleaving when prefix is truly empty (no faces) or delta has no meshes.
+            if (group.primary.textureOrder.empty()) {
+                drawGroup(group.delta, change);
+            } else if (group.delta.model.meshCount == 0) {
+                drawGroup(group.primary, change);
+            }
             return;
         }
 
         setChangeTint(change);
-        const auto drawMaterial = [](const ::Model& model, int matIdx) {
-            for (int i = 0; i < model.meshCount; ++i) {
-                if (model.meshMaterial[i] == matIdx) {
-                    DrawMesh(model.meshes[i], model.materials[matIdx], model.transform);
-                }
-            }
-        };
-
-        const auto& primaryOrder = group.primary.textureOrder;
-        const auto& deltaOrder = group.delta.textureOrder;
-        for (int pIdx = 0; pIdx < static_cast<int>(primaryOrder.size()); ++pIdx) {
-            const Texture2D* tex = primaryOrder[static_cast<std::size_t>(pIdx)];
-            drawMaterial(group.primary.model, pIdx);
-            for (int dIdx = 0; dIdx < static_cast<int>(deltaOrder.size()); ++dIdx) {
-                if (deltaOrder[static_cast<std::size_t>(dIdx)] == tex) {
-                    drawMaterial(group.delta.model, dIdx);
-                    break;
-                }
-            }
-        }
-        for (int dIdx = 0; dIdx < static_cast<int>(deltaOrder.size()); ++dIdx) {
-            const Texture2D* tex = deltaOrder[static_cast<std::size_t>(dIdx)];
-            if (std::find(primaryOrder.begin(), primaryOrder.end(), tex) == primaryOrder.end()) {
-                drawMaterial(group.delta.model, dIdx);
+        for (const auto& entry : group.drawOrder) {
+            const ::Model& model = entry.fromDelta ? group.delta.model : group.primary.model;
+            for (int i = entry.meshBegin; i < entry.meshEnd; ++i) {
+                DrawMesh(model.meshes[i], model.materials[entry.materialIndex], model.transform);
             }
         }
     }
@@ -915,6 +951,7 @@ namespace Morf {
     void MeshRenderer::unloadCachedGroup(CachedCommonGroup& group) {
         unloadGroup(group.primary);
         unloadGroup(group.delta);
+        group.drawOrder.clear();
         group.prefixCount = 0;
     }
 

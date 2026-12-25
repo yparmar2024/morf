@@ -27,9 +27,17 @@ namespace Morf {
                     std::optional<BoundingBox> bounds;
             };
 
+            struct DrawEntry {
+                    int meshBegin = 0;
+                    int meshEnd = 0;
+                    int materialIndex = 0;
+                    bool fromDelta = false;
+            };
+
             struct CachedCommonGroup {
                     RenderGroup primary;
                     RenderGroup delta;
+                    std::vector<DrawEntry> drawOrder;
                     std::size_t prefixCount = 0;
             };
 
@@ -57,6 +65,7 @@ namespace Morf {
                                    std::size_t end = std::numeric_limits<std::size_t>::max());
             void rebuildDelta(CachedCommonGroup& target, const std::vector<std::array<float, 3>>& vertices,
                               const ComparisonSession::Faces& faces, ModelSide side, Change change, bool common);
+            static std::vector<DrawEntry> buildDrawOrder(const RenderGroup& primary, const RenderGroup& delta);
             static void unloadGroup(RenderGroup& group);
             static void unloadCachedGroup(CachedCommonGroup& group);
             void unloadTextures();
