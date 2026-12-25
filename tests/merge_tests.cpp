@@ -814,15 +814,16 @@ TEST_CASE("Spatial sweep matches brute-force conflict oracle on sparse and rotat
     for (std::size_t i = 0; i < count; ++i) {
         const float start = static_cast<float>(i) * 10.0f;
         appendFace(ours, axisTri(axis, start, start + 1.0f, 0.0f, 100.0f));
-        // Every fourth pair overlaps; the rest are cleanly separated along the active axis.
+        // One in four overlaps on the sweep axis. Half of those miss on the other axes.
         const float shift = (i % 4 == 0) ? 0.5f : 3.0f;
-        appendFace(theirs, axisTri(axis, start + shift, start + shift + 1.0f, 0.0f, 100.0f));
+        const float crossOffset = (i % 8 == 0) ? 101.0f : 0.0f;
+        appendFace(theirs, axisTri(axis, start + shift, start + shift + 1.0f, crossOffset, crossOffset + 100.0f));
     }
 
     TrackedMergeCase merge({}, std::move(ours), std::move(theirs));
     requireMatchesOracle(merge);
-    REQUIRE(merge.session.getOurAddedFaces().sources.size() == count / 4);
-    REQUIRE(merge.session.getTheirAddedFaces().sources.size() == count / 4);
+    REQUIRE(merge.session.getOurAddedFaces().sources.size() == count / 8);
+    REQUIRE(merge.session.getTheirAddedFaces().sources.size() == count / 8);
 }
 
 TEST_CASE("Spatial sweep matches brute-force oracle on dense clustered overlaps", "[merge]") {
