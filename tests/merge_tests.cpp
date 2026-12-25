@@ -973,7 +973,8 @@ TEST_CASE("Spatial sweep keeps pairwise fallback for imbalanced groups and match
     PolygonMesh ours, theirs;
     appendFace(ours, axisTri(0, 5.0f, 15.0f, 0.0f, 1.0f));
     appendFace(ours, axisTri(0, 50.0f, 52.0f, 0.0f, 1.0f));
-    for (std::size_t i = 0; i < 80; ++i) {
+    // Exceed the product cutoff so only the minimum-side cutoff selects pairwise matching.
+    for (std::size_t i = 0; i < 2100; ++i) {
         const float x = static_cast<float>(i) * 2.0f;
         appendFace(theirs, axisTri(0, x, x + 1.0f, 0.0f, 1.0f));
     }
