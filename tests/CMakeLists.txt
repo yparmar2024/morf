@@ -16,6 +16,7 @@ add_executable(morf_core_tests
     obj_tests.cpp
 )
 target_link_libraries(morf_core_tests PRIVATE morfCore Catch2::Catch2WithMain)
+target_include_directories(morf_core_tests PRIVATE "${CMAKE_SOURCE_DIR}/cli/include")
 target_compile_definitions(morf_core_tests PRIVATE MORF_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
 # Catch2 runs the individual cases; this registration also supports CMake 3.16.
 add_test(NAME core COMMAND morf_core_tests)

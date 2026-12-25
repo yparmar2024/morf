@@ -52,17 +52,17 @@ TEST_CASE("MTL resolves relative and quoted map_Kd paths and validates warnings"
     std::filesystem::create_directories(work.path("sub/dir"));
     const auto absTex = (work.path("abs.png")).lexically_normal();
     const auto file = work.write("sub/dir/tex.mtl", "map_Kd orphan.png\n"
-                                                   "newmtl rel\n"
-                                                   "map_Kd ../textures/albedo.png\n"
-                                                   "map_Kd duplicate.png\n"
-                                                   "newmtl quoted\n"
-                                                   "map_Kd \"my diffuse.png\"\n"
-                                                   "newmtl absolute\n"
-                                                   "map_Kd " +
-                                                       absTex.string() +
-                                                       "\n"
-                                                       "newmtl empty_map\n"
-                                                       "map_Kd   \n");
+                                                    "newmtl rel\n"
+                                                    "map_Kd ../textures/albedo.png\n"
+                                                    "map_Kd duplicate.png\n"
+                                                    "newmtl quoted\n"
+                                                    "map_Kd \"my diffuse.png\"\n"
+                                                    "newmtl absolute\n"
+                                                    "map_Kd " +
+                                                        absTex.string() +
+                                                        "\n"
+                                                        "newmtl empty_map\n"
+                                                        "map_Kd   \n");
     const auto library = readMaterialLibrary(file);
     REQUIRE(library.diffuseMaps.size() == 3);
     REQUIRE(library.diffuseMaps.at("rel") == (file.parent_path() / "../textures/albedo.png").lexically_normal());

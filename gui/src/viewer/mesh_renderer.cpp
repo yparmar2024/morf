@@ -140,8 +140,8 @@ namespace Morf {
                 bool operator()(const VertexKey& a, const VertexKey& b) const {
                     return a.position.x == b.position.x && a.position.y == b.position.y &&
                            a.position.z == b.position.z && a.normal.x == b.normal.x && a.normal.y == b.normal.y &&
-                           a.normal.z == b.normal.z && a.texCoord.x == b.texCoord.x &&
-                           a.texCoord.y == b.texCoord.y && a.color == b.color;
+                           a.normal.z == b.normal.z && a.texCoord.x == b.texCoord.x && a.texCoord.y == b.texCoord.y &&
+                           a.color == b.color;
                 }
         };
 
@@ -414,8 +414,8 @@ namespace Morf {
                 }
                 for (std::size_t faceIdx = 0; faceIdx < faces.sources.size(); ++faceIdx) {
                     const std::size_t source = faces.sources[faceIdx];
-                    const MaterialPreview::FaceRef ref = common ? preview_->commonFace(side, source)
-                                                                : MaterialPreview::FaceRef{side, source};
+                    const MaterialPreview::FaceRef ref =
+                        common ? preview_->commonFace(side, source) : MaterialPreview::FaceRef{side, source};
                     const auto rgb = preview_->color(ref.side, ref.sourceFace);
                     colors.push_back({channel(rgb.r), channel(rgb.g), channel(rgb.b),
                                       static_cast<unsigned char>(overlay ? 195 : 255)});
