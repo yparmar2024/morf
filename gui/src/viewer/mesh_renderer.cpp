@@ -391,9 +391,10 @@ namespace Morf {
             return ptr;
         }
 
-        Image image = LoadImage(path.string().c_str());
+        // Decode via the canonical path so symlink extension aliases behave identically regardless of load order.
+        Image image = LoadImage(key.c_str());
         if (!image.data) {
-            std::cerr << "WARNING: Failed to decode diffuse texture '" << path.string() << "'; falling back to Kd.\n";
+            std::cerr << "WARNING: Failed to decode diffuse texture '" << key << "'; falling back to Kd.\n";
             texturePathCache_.emplace(rawKey, nullptr);
             return nullptr;
         }
@@ -401,7 +402,7 @@ namespace Morf {
         Texture2D texture = LoadTextureFromImage(image);
         UnloadImage(image);
         if (texture.id == 0) {
-            std::cerr << "WARNING: Failed to upload diffuse texture '" << path.string() << "'; falling back to Kd.\n";
+            std::cerr << "WARNING: Failed to upload diffuse texture '" << key << "'; falling back to Kd.\n";
             texturePathCache_.emplace(rawKey, nullptr);
             return nullptr;
         }
