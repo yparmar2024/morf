@@ -360,6 +360,14 @@ namespace Morf {
         const std::string rawKey = path.string();
         if (const auto memo = texturePathCache_.find(rawKey); memo != texturePathCache_.end()) return memo->second;
 
+        // Check existence before canonicalizing so 'missing/../image.png' cannot alias valid 'image.png'.
+        std::error_code statusError;
+        if (!std::filesystem::is_regular_file(path, statusError) || statusError) {
+            std::cerr << "WARNING: Diffuse texture '" << path.string() << "' could not be found; falling back to Kd.\n";
+            texturePathCache_.emplace(rawKey, nullptr);
+            return nullptr;
+        }
+
         const std::string key = canonicalTextureKey(path);
         const auto existing = textureCache_.find(key);
         if (existing != textureCache_.end()) {
@@ -368,18 +376,9 @@ namespace Morf {
             return ptr;
         }
 
-        std::error_code statusError;
-        if (!std::filesystem::is_regular_file(path, statusError) || statusError) {
-            std::cerr << "WARNING: Diffuse texture '" << path.string() << "' could not be found; falling back to Kd.\n";
-            textureCache_.emplace(key, std::nullopt);
-            texturePathCache_.emplace(rawKey, nullptr);
-            return nullptr;
-        }
-
         Image image = LoadImage(path.string().c_str());
         if (!image.data) {
             std::cerr << "WARNING: Failed to decode diffuse texture '" << path.string() << "'; falling back to Kd.\n";
-            textureCache_.emplace(key, std::nullopt);
             texturePathCache_.emplace(rawKey, nullptr);
             return nullptr;
         }
@@ -388,7 +387,6 @@ namespace Morf {
         UnloadImage(image);
         if (texture.id == 0) {
             std::cerr << "WARNING: Failed to upload diffuse texture '" << path.string() << "'; falling back to Kd.\n";
-            textureCache_.emplace(key, std::nullopt);
             texturePathCache_.emplace(rawKey, nullptr);
             return nullptr;
         }
