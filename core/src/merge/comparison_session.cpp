@@ -4,18 +4,153 @@
 #include "morf/performance/timing.hpp"
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <set>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace Morf {
     namespace {
+        enum class FaceAction : std::uint8_t {
+            Discard,
+            MatchedInactive,
+            Remaining,
+            KeepActive,
+        };
+
+        struct FaceBoxCandidate {
+                std::size_t index;
+                AABB box;
+        };
+
         const std::vector<std::array<float, 3>>& requireVertices(const std::vector<std::array<float, 3>>* vertices) {
             if (!vertices) throw std::invalid_argument("Session requires non-null vertex arrays.");
             return *vertices;
+        }
+
+        std::array<float, 2> axisBounds(const AABB& box, int axis) {
+            if (axis == 0) return {box.minX, box.maxX};
+            if (axis == 1) return {box.minY, box.maxY};
+            return {box.minZ, box.maxZ};
+        }
+
+        void markOverlapsPairwise(const std::vector<FaceBoxCandidate>& left, const std::vector<FaceBoxCandidate>& right,
+                                  std::vector<FaceAction>& leftPlan, std::vector<FaceAction>& rightPlan) {
+            for (const auto& a : left) {
+                for (const auto& b : right) {
+                    if (boxesOverlap(a.box, b.box)) {
+                        leftPlan[a.index] = FaceAction::KeepActive;
+                        rightPlan[b.index] = FaceAction::KeepActive;
+                    }
+                }
+            }
+        }
+
+        void markConflicts(const std::vector<FaceBoxCandidate>& left, const std::vector<FaceBoxCandidate>& right,
+                           std::vector<FaceAction>& leftPlan, std::vector<FaceAction>& rightPlan) {
+            if (left.empty() || right.empty()) return;
+            // Keep cached pairwise scans for small or highly imbalanced groups where event sorting costs more.
+            constexpr std::size_t kSweepPairwiseLimit = 4096;
+            constexpr std::size_t kSweepMinSideSize = 3;
+            if (left.size() <= kSweepPairwiseLimit / right.size() ||
+                std::min(left.size(), right.size()) < kSweepMinSideSize) {
+                markOverlapsPairwise(left, right, leftPlan, rightPlan);
+                return;
+            }
+
+            const std::array<const std::vector<FaceBoxCandidate>*, 2> lists{&left, &right};
+            const std::array<std::vector<FaceAction>*, 2> plans{&leftPlan, &rightPlan};
+
+            // Pick the axis with the highest spread-to-width ratio to keep the active sets small.
+            // Fall back to pairwise comparison on non-finite bounds so sorting keeps a strict weak ordering.
+            int axis = 0;
+            double bestScore = -1.0;
+            for (int dim = 0; dim < 3; ++dim) {
+                double minCoord = std::numeric_limits<double>::infinity();
+                double maxCoord = -minCoord;
+                double totalWidth = 0.0;
+                for (const auto* list : lists) {
+                    for (const auto& item : *list) {
+                        const auto range = axisBounds(item.box, dim);
+                        if (!std::isfinite(range[0]) || !std::isfinite(range[1])) {
+                            markOverlapsPairwise(left, right, leftPlan, rightPlan);
+                            return;
+                        }
+                        minCoord = std::min(minCoord, static_cast<double>(range[0]));
+                        maxCoord = std::max(maxCoord, static_cast<double>(range[1]));
+                        totalWidth += static_cast<double>(range[1]) - static_cast<double>(range[0]);
+                    }
+                }
+                const double score = (maxCoord - minCoord) / std::max(totalWidth, 1e-20);
+                if (score > bestScore) {
+                    bestScore = score;
+                    axis = dim;
+                }
+            }
+
+            struct Event {
+                    float point;
+                    std::size_t index;
+                    unsigned side;
+                    bool end;
+            };
+            std::vector<Event> events;
+            events.reserve(2 * (left.size() + right.size()));
+            std::array<std::vector<std::size_t>, 2> active;
+            std::array<std::vector<std::size_t>, 2> position;
+            std::array<std::size_t, 2> unmarked{};
+            for (unsigned side = 0; side < 2; ++side) {
+                const auto& list = *lists[side];
+                active[side].reserve(list.size());
+                position[side].resize(list.size());
+                for (std::size_t i = 0; i < list.size(); ++i) {
+                    const auto range = axisBounds(list[i].box, axis);
+                    events.push_back({range[0], i, side, false});
+                    events.push_back({range[1], i, side, true});
+                }
+            }
+            // Closed-interval semantics: starts precede ends at equal coordinates so touching/zero-width boxes overlap.
+            std::sort(events.begin(), events.end(), [](const Event& a, const Event& b) {
+                if (a.point != b.point) return a.point < b.point;
+                return a.end < b.end;
+            });
+
+            for (const Event& event : events) {
+                const unsigned side = event.side;
+                const unsigned opposite = 1 - side;
+                const auto& item = (*lists[side])[event.index];
+                auto& state = (*plans[side])[item.index];
+                if (event.end) {
+                    if (state != FaceAction::KeepActive) --unmarked[side];
+                    const std::size_t at = position[side][event.index];
+                    active[side][at] = active[side].back();
+                    position[side][active[side][at]] = at;
+                    active[side].pop_back();
+                    continue;
+                }
+                for (const std::size_t oppositeIndex : active[opposite]) {
+                    if (state == FaceAction::KeepActive && unmarked[opposite] == 0) break;
+                    const auto& other = (*lists[opposite])[oppositeIndex];
+                    auto& otherState = (*plans[opposite])[other.index];
+                    if (state == FaceAction::KeepActive && otherState == FaceAction::KeepActive) continue;
+                    if (boxesOverlap(item.box, other.box)) {
+                        state = FaceAction::KeepActive;
+                        if (otherState != FaceAction::KeepActive) {
+                            otherState = FaceAction::KeepActive;
+                            --unmarked[opposite];
+                        }
+                    }
+                }
+                if (state != FaceAction::KeepActive) ++unmarked[side];
+                position[side][event.index] = active[side].size();
+                active[side].push_back(event.index);
+            }
         }
     } // namespace
     void ComparisonSession::FaceList::take(FaceList& from, std::size_t index) {
@@ -133,13 +268,6 @@ namespace Morf {
             return false;
         };
 
-        enum class FaceAction : std::uint8_t {
-            Discard,
-            MatchedInactive,
-            Remaining,
-            KeepActive,
-        };
-
         std::vector<FaceAction> leftAddPlan(activeLeftAdds_.size(), FaceAction::Remaining);
         std::vector<FaceAction> rightAddPlan(activeRightAdds_.size(), FaceAction::Remaining);
 
@@ -191,10 +319,6 @@ namespace Morf {
         const bool hasLeftAdds = hasRemaining(leftAddPlan);
         const bool hasLeftRemoves = hasRemaining(leftRemovePlan);
 
-        struct FaceBoxCandidate {
-                std::size_t index;
-                AABB box;
-        };
         const auto buildCandidates = [](const FaceList& faces, const std::vector<std::array<float, 3>>& vertices,
                                         const std::vector<FaceAction>& plan) {
             std::vector<FaceBoxCandidate> candidates;
@@ -218,38 +342,14 @@ namespace Morf {
         // - left adds to right removes
         // - left removes to right adds
         if (hasLeftAdds && (!rightAddCandidates.empty() || !rightRemoveCandidates.empty())) {
-            for (std::size_t i = 0; i < activeLeftAdds_.size(); ++i) {
-                if (leftAddPlan[i] == FaceAction::MatchedInactive) continue;
-                const AABB lBox = getFaceBox(activeLeftAdds_[i], leftVertices_);
-
-                for (const auto& candidate : rightAddCandidates) {
-                    if (boxesOverlap(lBox, candidate.box)) {
-                        leftAddPlan[i] = FaceAction::KeepActive;
-                        rightAddPlan[candidate.index] = FaceAction::KeepActive;
-                    }
-                }
-
-                for (const auto& candidate : rightRemoveCandidates) {
-                    if (boxesOverlap(lBox, candidate.box)) {
-                        leftAddPlan[i] = FaceAction::KeepActive;
-                        rightRemovePlan[candidate.index] = FaceAction::KeepActive;
-                    }
-                }
-            }
+            const auto leftAddCandidates = buildCandidates(activeLeftAdds_, leftVertices_, leftAddPlan);
+            markConflicts(leftAddCandidates, rightAddCandidates, leftAddPlan, rightAddPlan);
+            markConflicts(leftAddCandidates, rightRemoveCandidates, leftAddPlan, rightRemovePlan);
         }
 
         if (hasLeftRemoves && !rightAddCandidates.empty()) {
-            for (std::size_t i = 0; i < activeLeftRemoves_.size(); ++i) {
-                if (leftRemovePlan[i] == FaceAction::Discard) continue;
-                const AABB lBox = getFaceBox(activeLeftRemoves_[i], baseVertices_);
-
-                for (const auto& candidate : rightAddCandidates) {
-                    if (boxesOverlap(lBox, candidate.box)) {
-                        leftRemovePlan[i] = FaceAction::KeepActive;
-                        rightAddPlan[candidate.index] = FaceAction::KeepActive;
-                    }
-                }
-            }
+            const auto leftRemoveCandidates = buildCandidates(activeLeftRemoves_, baseVertices_, leftRemovePlan);
+            markConflicts(leftRemoveCandidates, rightAddCandidates, leftRemovePlan, rightAddPlan);
         }
 
         const auto inactiveLeftAddCount =
