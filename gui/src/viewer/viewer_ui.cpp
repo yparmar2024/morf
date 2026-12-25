@@ -336,11 +336,10 @@ namespace Morf {
         colors[ImGuiCol_ScrollbarGrabActive] = toVec4(kAccent);
     }
 
-    void ViewerUi::loadFonts(float scale) {
+    void ViewerUi::loadFontsWithPaths(float scale, const char* regularPath, const char* boldPath) {
         ImGui::SetCurrentContext(context_);
         ImGuiIO& io = ImGui::GetIO();
         const float clampedScale = std::clamp(scale, 1.0f, 3.0f);
-        if (fontScale_ == clampedScale && regular_ != nullptr) return;
 
         // Destroy the old GPU font atlas before clearing fonts when DPI scale changes.
         if (!headless_ && io.Fonts->TexID != nullptr) {
@@ -348,11 +347,22 @@ namespace Morf {
             ImGui_ImplRaylib_Init();
         }
 
+        // Clear all cached pointers before io.Fonts->Clear() frees the old ImFont instances.
+        regular_ = nullptr;
+        bold_ = nullptr;
+        title_ = nullptr;
+        io.FontDefault = nullptr;
         io.Fonts->Clear();
+
         const float baseSize = 14.0f;
         const float pixelSize = std::round(baseSize * clampedScale);
-        const char* regularPath = systemFontPath(false);
-        const char* boldPath = systemFontPath(true);
+        auto usablePath = [](const char* path) -> const char* {
+            if (!path || path[0] == '\0') return nullptr;
+            std::error_code ec;
+            return std::filesystem::exists(path, ec) ? path : nullptr;
+        };
+        regularPath = usablePath(regularPath);
+        boldPath = usablePath(boldPath);
 
         if (regularPath) {
             regular_ = io.Fonts->AddFontFromFileTTF(regularPath, pixelSize);
@@ -387,6 +397,26 @@ namespace Morf {
             int height = 0;
             io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
         }
+    }
+
+    void ViewerUi::loadFonts(float scale) {
+        const float clampedScale = std::clamp(scale, 1.0f, 3.0f);
+        if (fontScale_ == clampedScale && regular_ != nullptr) return;
+        loadFontsWithPaths(clampedScale, systemFontPath(false), systemFontPath(true));
+    }
+
+    bool ViewerUi::hasValidFonts() const {
+        if (!context_ || !regular_ || !bold_ || !title_) return false;
+        ImGui::SetCurrentContext(context_);
+        const ImGuiIO& io = ImGui::GetIO();
+        if (!io.FontDefault) return false;
+        auto inAtlas = [&io](const ImFont* target) {
+            for (const ImFont* font : io.Fonts->Fonts) {
+                if (font == target) return true;
+            }
+            return false;
+        };
+        return inAtlas(regular_) && inAtlas(bold_) && inAtlas(title_) && inAtlas(io.FontDefault);
     }
 
     ViewerLayout ViewerUi::layout(int screenWidth, int screenHeight, bool split) const {
@@ -424,14 +454,10 @@ namespace Morf {
     }
 
     bool ViewerUi::cameraEnabled(const ViewerLayout& l, bool confirming) {
-        bool wantCaptureMouse = false;
-        if (context_) {
-            ImGui::SetCurrentContext(context_);
-            wantCaptureMouse = ImGui::GetIO().WantCaptureMouse;
-        }
+        // Test current-frame chrome rectangles and modal state only; ImGui's WantCaptureMouse reflects the prior frame.
         return cameraEnabledAt(l, confirming, GetMousePosition(), IsMouseButtonDown(MOUSE_BUTTON_LEFT),
                                IsMouseButtonDown(MOUSE_BUTTON_RIGHT), IsMouseButtonPressed(MOUSE_BUTTON_LEFT),
-                               IsMouseButtonPressed(MOUSE_BUTTON_RIGHT), wantCaptureMouse);
+                               IsMouseButtonPressed(MOUSE_BUTTON_RIGHT), false);
     }
 
     ViewerUi::Action ViewerUi::header(const ComparisonSession& session, const ViewerLayout& l) {

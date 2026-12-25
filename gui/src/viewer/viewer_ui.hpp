@@ -67,6 +67,9 @@ namespace Morf {
             }
             bool toggleSidebar() { return sidebarOpen_ = !sidebarOpen_; }
             ImGuiContext* context() const { return context_; }
+            // Exposed for tests verifying font atlas reload and fallback invariants across DPI changes.
+            void loadFontsWithPaths(float scale, const char* regularPath, const char* boldPath);
+            bool hasValidFonts() const;
 
         private:
             ImGuiContext* context_ = nullptr;

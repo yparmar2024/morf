@@ -506,3 +506,62 @@ TEST_CASE("ViewerUi dragging from viewport onto a button does not activate it", 
     io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
     REQUIRE(runFrame(ui, fixture.session, layout, ViewerUi::Dialog::None, width, height) == ViewerUi::Action::None);
 }
+
+TEST_CASE("ViewerUi moving off chrome and pressing viewport in same poll does not latch draggingUi", "[viewer][ui]") {
+    SessionFixture fixture(kBaseObj, kBaseObj, kDiffTheirsObj, "diff");
+    ViewerUi ui(true, true);
+    constexpr int width = 1280;
+    constexpr int height = 720;
+    const auto layout = ui.layout(width, height, false);
+
+    ImGui::SetCurrentContext(ui.context());
+    // Frame N: hover over top bar so ImGui's prior-frame WantCaptureMouse becomes true.
+    (void)hoverAt(ui, fixture.session, layout, ViewerUi::Dialog::None, 100.0f, 20.0f, width, height);
+    (void)hoverAt(ui, fixture.session, layout, ViewerUi::Dialog::None, 100.0f, 20.0f, width, height);
+    REQUIRE(ImGui::GetIO().WantCaptureMouse);
+
+    // Frame N+1 (before NewFrame): pointer moves off chrome into viewport and presses in the same poll.
+    // Current-frame hit testing (as used by ViewerUi::cameraEnabled) must allow camera drag without latching.
+    REQUIRE(ui.cameraEnabledAt(layout, false, {100.0f, 200.0f}, true, false, true, false, false));
+    REQUIRE(ui.cameraEnabledAt(layout, false, {140.0f, 240.0f}, true, false, false, false, false));
+    REQUIRE(ui.cameraEnabledAt(layout, false, {180.0f, 260.0f}, false, false, false, false, false));
+
+    // Same invariant with right-drag orbit starting off the sidebar.
+    ui.toggleSidebar();
+    const auto dockedLayout = ui.layout(width, height, false);
+    (void)hoverAt(ui, fixture.session, dockedLayout, ViewerUi::Dialog::None, dockedLayout.sidebar.x + 20.0f, 120.0f,
+                  width, height);
+    (void)hoverAt(ui, fixture.session, dockedLayout, ViewerUi::Dialog::None, dockedLayout.sidebar.x + 20.0f, 120.0f,
+                  width, height);
+    REQUIRE(ImGui::GetIO().WantCaptureMouse);
+    REQUIRE(ui.cameraEnabledAt(dockedLayout, false, {200.0f, 200.0f}, false, true, false, true, false));
+    REQUIRE(ui.cameraEnabledAt(dockedLayout, false, {260.0f, 240.0f}, false, true, false, false, false));
+
+    // Modal safety: confirming == true blocks and latches draggingUi until buttons are released.
+    REQUIRE_FALSE(ui.cameraEnabledAt(dockedLayout, true, {200.0f, 200.0f}, true, false, true, false, false));
+    REQUIRE_FALSE(ui.cameraEnabledAt(dockedLayout, false, {240.0f, 220.0f}, true, false, false, false, false));
+    REQUIRE(ui.cameraEnabledAt(dockedLayout, false, {240.0f, 220.0f}, false, false, false, false, false));
+}
+
+TEST_CASE("ViewerUi font atlas reload clears pointers and stays valid without system fonts", "[viewer][ui]") {
+    SessionFixture fixture(kBaseObj, kConflictOursObj, kConflictTheirsObj, "merge");
+    ViewerUi ui(true, true);
+    REQUIRE(ui.hasValidFonts());
+
+    constexpr int width = 1280;
+    constexpr int height = 720;
+    ui.toggleSidebar();
+    const auto layout = ui.layout(width, height, true);
+
+    // Simulate DPI change when system fonts are unavailable (nullptr).
+    ui.loadFontsWithPaths(2.0f, nullptr, nullptr);
+    REQUIRE(ui.hasValidFonts());
+    REQUIRE(runFrame(ui, fixture.session, layout, ViewerUi::Dialog::None, width, height) == ViewerUi::Action::None);
+    REQUIRE(runFrame(ui, fixture.session, layout, ViewerUi::Dialog::Leave, width, height) == ViewerUi::Action::None);
+
+    // Simulate another DPI change with nonexistent file paths.
+    ui.loadFontsWithPaths(1.5f, "/nonexistent/morf_regular.ttf", "/nonexistent/morf_bold.ttf");
+    REQUIRE(ui.hasValidFonts());
+    REQUIRE(runFrame(ui, fixture.session, layout, ViewerUi::Dialog::GeometrySave, width, height) ==
+            ViewerUi::Action::None);
+}
