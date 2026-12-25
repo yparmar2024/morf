@@ -609,7 +609,13 @@ namespace Morf {
     void MeshRenderer::rebuildDelta(CachedCommonGroup& target, const std::vector<std::array<float, 3>>& vertices,
                                     const ComparisonSession::Faces& faces, ModelSide side, Change change, bool common) {
         RenderGroup next = buildGroup(vertices, faces, side, change, common, false, target.prefixCount);
-        auto nextOrder = buildDrawOrder(target.primary, next);
+        std::vector<DrawEntry> nextOrder;
+        try {
+            nextOrder = buildDrawOrder(target.primary, next);
+        } catch (...) {
+            unloadGroup(next);
+            throw;
+        }
         unloadGroup(target.delta);
         target.delta = std::move(next);
         target.drawOrder = std::move(nextOrder);
@@ -713,7 +719,13 @@ namespace Morf {
                 CachedCommonGroup& other = reuseOurs ? rightBaseCommon_ : leftBaseCommon_;
                 RenderGroup nextDelta =
                     buildGroup(base, commonFaces, side, Change::None, true, false, donor.prefixCount);
-                auto nextOrder = buildDrawOrder(donor.primary, nextDelta);
+                std::vector<DrawEntry> nextOrder;
+                try {
+                    nextOrder = buildDrawOrder(donor.primary, nextDelta);
+                } catch (...) {
+                    unloadGroup(nextDelta);
+                    throw;
+                }
                 unloadCachedGroup(other);
                 unloadGroup(donor.delta);
                 unloadCachedGroup(baseCommon_);
