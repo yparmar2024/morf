@@ -12,13 +12,17 @@ Currently **experimental and OBJ-only**. The long-term goal is semantic version 
 
 Requires CMake 3.16+, a C++17 compiler, and Git. Dependencies are configured by CMake.
 
+Pass a bounded job count (such as `8` or your CPU core count) to `--parallel`. With `Unix Makefiles`, bare `--parallel` passes an unbounded `-j` to `make` and can thrash on fresh builds.
+
 ```sh
 git clone https://github.com/yparmar2024/morf.git
 cd morf
 cmake -S . -B build -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DBUILD_TESTING=OFF
-cmake --build build --parallel
+cmake --build build --parallel 8
 ./build/cli/morf --help
 ```
+
+To rebuild only the `morf` executable from an existing build directory (skipping test targets when `BUILD_TESTING=ON`), run `cmake --build build --parallel 8 --target morf`.
 
 For the commands below, add `build/cli` to your `PATH` or use the executable's full path.
 
