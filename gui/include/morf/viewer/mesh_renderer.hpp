@@ -28,6 +28,7 @@ namespace Morf {
 
             const MaterialPreview* preview_;
             std::unordered_map<std::string, std::optional<Texture2D>> textureCache_;
+            std::unordered_map<std::string, const Texture2D*> texturePathCache_;
             Shader lighting_{};
             std::optional<BoundingBox> bounds_;
             int tintLocation_ = -1;

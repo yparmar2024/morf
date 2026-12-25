@@ -352,14 +352,22 @@ namespace Morf {
     }
 
     const Texture2D* MeshRenderer::loadTexture(const std::filesystem::path& path) {
+        const std::string rawKey = path.string();
+        if (const auto memo = texturePathCache_.find(rawKey); memo != texturePathCache_.end()) return memo->second;
+
         const std::string key = canonicalTextureKey(path);
         const auto existing = textureCache_.find(key);
-        if (existing != textureCache_.end()) return existing->second ? &*existing->second : nullptr;
+        if (existing != textureCache_.end()) {
+            const Texture2D* ptr = existing->second ? &*existing->second : nullptr;
+            texturePathCache_.emplace(rawKey, ptr);
+            return ptr;
+        }
 
         std::error_code statusError;
         if (!std::filesystem::is_regular_file(path, statusError) || statusError) {
             std::cerr << "WARNING: Diffuse texture '" << path.string() << "' could not be found; falling back to Kd.\n";
             textureCache_.emplace(key, std::nullopt);
+            texturePathCache_.emplace(rawKey, nullptr);
             return nullptr;
         }
 
@@ -367,6 +375,7 @@ namespace Morf {
         if (!image.data) {
             std::cerr << "WARNING: Failed to decode diffuse texture '" << path.string() << "'; falling back to Kd.\n";
             textureCache_.emplace(key, std::nullopt);
+            texturePathCache_.emplace(rawKey, nullptr);
             return nullptr;
         }
 
@@ -375,15 +384,19 @@ namespace Morf {
         if (texture.id == 0) {
             std::cerr << "WARNING: Failed to upload diffuse texture '" << path.string() << "'; falling back to Kd.\n";
             textureCache_.emplace(key, std::nullopt);
+            texturePathCache_.emplace(rawKey, nullptr);
             return nullptr;
         }
 
         SetTextureWrap(texture, TEXTURE_WRAP_REPEAT);
         auto [it, inserted] = textureCache_.emplace(key, texture);
-        return &*it->second;
+        const Texture2D* ptr = &*it->second;
+        texturePathCache_.emplace(rawKey, ptr);
+        return ptr;
     }
 
     void MeshRenderer::unloadTextures() {
+        texturePathCache_.clear();
         for (auto& [key, texture] : textureCache_) {
             if (texture && texture->id != 0) UnloadTexture(*texture);
         }

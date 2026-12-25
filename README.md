@@ -49,7 +49,9 @@ morf merge --mtl scene.mtl base.obj ours.obj theirs.obj
 
 Without `--mtl`, Morf automatically looks for a same-stem `.mtl` sidecar next to each original input OBJ (including Git LFS pointers before temporary expansion) and ignores `mtllib` directives for discovery. A missing sidecar leaves that side neutral; if no sidecar exists, Morf keeps its default non-preview view.
 
-Passing `--mtl` overrides all sidecars and reads diffuse RGB colors from one shared MTL library for every input. Unassigned faces and faces without a usable color appear gray. Turn off **Geometry tints** to see the shaded material colors alone. Solid outlines mark additions and dashed outlines mark removals.
+Passing `--mtl` overrides all sidecars and reads diffuse RGB colors and `map_Kd` textures from one shared MTL library for every input. Unassigned faces and faces without a usable color appear gray. Turn off **Geometry tints** to see the shaded material colors alone. Solid outlines mark additions and dashed outlines mark removals.
+
+Diffuse textures referenced via `map_Kd` are previewed when a face carries full vertex texture coordinates (`vt`); relative paths resolve against the declaring MTL's directory. Only the texture path (with optional surrounding double quotes) is parsed — `map_Kd` option flags (such as `-s`, `-o`, or `-clamp`) are not supported. Faces without a usable texture or full UVs fall back to `Kd` (or neutral gray).
 
 Libraries are read-only. Saving a merge while previewing materials requires explicit confirmation because saving discards material library references and face assignments (along with UVs, normals, and smoothing).
 
