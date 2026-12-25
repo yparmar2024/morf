@@ -7,7 +7,6 @@
 #include "morf/merge/comparison_session.hpp"
 #include "morf/viewer/viewer.hpp"
 
-#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <filesystem>
@@ -16,12 +15,6 @@
 #include <vector>
 
 namespace Morf {
-    std::string Diff::getExtension(const std::string& filePath) {
-        std::string ext = std::filesystem::path(filePath).extension().string();
-        std::transform(ext.begin(), ext.end(), ext.begin(), tolower);
-        return ext;
-    }
-
     int Diff::run(const std::string& baseFilePath, const std::string& targetFilePath, bool benchmark,
                   const std::string& mtlPath) {
         const auto library = loadPreviewLibrary(mtlPath);
@@ -32,8 +25,6 @@ namespace Morf {
             throw std::runtime_error("Target file '" + targetFilePath + "' does not exist.");
         }
 
-        // TODO: Parse extension and then the compute model based on that, create a Format Factory
-        // For now, assume .obj file format
         MaterialPreview::FaceNames names;
         const std::array<std::vector<std::string>*, 2> faceNames = {library ? &names[0] : nullptr,
                                                                     library ? &names[2] : nullptr};

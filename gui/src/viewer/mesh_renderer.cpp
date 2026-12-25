@@ -3,7 +3,6 @@
 #include "morf/merge/comparison_session.hpp"
 #include "morf/viewer/mesh_renderer.hpp"
 #include "raymath.h"
-#include "rlgl.h"
 #include "tesselator.h"
 
 #include <climits>
@@ -74,7 +73,6 @@ namespace Morf {
 
         // Temporary mesh accumulators
         std::vector<float> meshVertices;
-        std::vector<float> meshTexcoords;
         std::vector<float> meshNormals;
         std::vector<unsigned char> meshColors;
         std::vector<unsigned short> meshIndices;
@@ -128,19 +126,12 @@ namespace Morf {
                 memcpy(mesh.colors, meshColors.data(), meshColors.size());
             }
 
-            if (!meshTexcoords.empty()) {
-                mesh.texcoords = (float*)MemAlloc(meshTexcoords.size() * sizeof(float));
-                if (!mesh.texcoords) throw std::runtime_error("Failed to allocate render texture coordinates.");
-                memcpy(mesh.texcoords, meshTexcoords.data(), meshTexcoords.size() * sizeof(float));
-            }
-
             UploadMesh(&mesh, false);
 
             meshVertices.clear();
             meshIndices.clear();
             meshNormals.clear();
             meshColors.clear();
-            meshTexcoords.clear();
             vertexMap.clear();
         };
 

@@ -8,23 +8,15 @@
 #include "morf/merge/comparison_session.hpp"
 #include "morf/viewer/viewer.hpp"
 
-#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <filesystem>
 #include <optional>
 #include <stdexcept>
 #include <system_error>
-#include <utility>
 #include <vector>
 
 namespace Morf {
-    static std::string getExtension(const std::string& filePath) {
-        std::string ext = std::filesystem::path(filePath).extension().string();
-        std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
-        return ext;
-    }
-
     static void checkPreviewOutput(const std::string& mtlPath, const std::string& outputPath) {
         if (mtlPath.empty()) return;
         std::error_code error;
@@ -51,8 +43,6 @@ namespace Morf {
         const auto& outputPath = outputFilePath.empty() ? ourFilePath : outputFilePath;
         if (!benchmark) checkPreviewOutput(mtlPath, outputPath);
 
-        // TODO: Parse extension and then the compute model based on that, create a Format Factory
-        // For now, assume .obj file format
         MaterialPreview::FaceNames names;
         const std::array<std::vector<std::string>*, 3> faceNames = {
             library ? &names[0] : nullptr, library ? &names[1] : nullptr, library ? &names[2] : nullptr};
