@@ -57,9 +57,9 @@ namespace Morf {
         MaterialPreview::FaceTexCoordsBySide texCoords;
         const std::array<std::vector<std::string>*, 3> faceNames = {
             hasPreview ? &names[0] : nullptr, hasPreview ? &names[1] : nullptr, hasPreview ? &names[2] : nullptr};
-        const std::array<FaceTexCoords*, 3> faceTexCoords = {
-            hasTextures ? &texCoords[0] : nullptr, hasTextures ? &texCoords[1] : nullptr,
-            hasTextures ? &texCoords[2] : nullptr};
+        const std::array<FaceTexCoords*, 3> faceTexCoords = {hasTextures ? &texCoords[0] : nullptr,
+                                                             hasTextures ? &texCoords[1] : nullptr,
+                                                             hasTextures ? &texCoords[2] : nullptr};
         const auto [baseModel, ourModel, theirModel] =
             loadObjModels(std::array{baseFilePath, ourFilePath, theirFilePath},
                           {"Base model", "Our model", "Their model"}, faceNames, faceTexCoords);

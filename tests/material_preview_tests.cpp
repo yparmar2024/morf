@@ -1,3 +1,4 @@
+#include "command/load_models.hpp"
 #include "morf/compare/mesh_diff.hpp"
 #include "morf/formats/obj/material_preview.hpp"
 #include "morf/formats/obj/obj_io.hpp"
@@ -354,4 +355,44 @@ TEST_CASE("Preview rotates face-corner UVs to match canonical face vertex order"
         REQUIRE(uv.u == Catch::Approx(expected[k].first));
         REQUIRE(uv.v == Catch::Approx(expected[k].second));
     }
+}
+
+TEST_CASE("Sidecar discovery keeps per-directory map_Kd paths for linked MTL files", "[mtl-preview]") {
+    Test::Workspace work;
+    const auto dirA = work.path("dir_a");
+    const auto dirB = work.path("dir_b");
+    const auto dirC = work.path("dir_c");
+    std::filesystem::create_directories(dirA);
+    std::filesystem::create_directories(dirB);
+    std::filesystem::create_directories(dirC);
+
+    const auto objA = work.write("dir_a/model.obj", "v 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl mat\nf 1 2 3\n");
+    const auto objB = work.write("dir_b/model.obj", "v 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl mat\nf 1 2 3\n");
+    const auto objC = work.write("dir_c/model.obj", "v 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl mat\nf 1 2 3\n");
+    const auto mtlA = work.write("dir_a/model.mtl", "newmtl mat\nmap_Kd texture.png\n");
+    const auto texA = work.write("dir_a/texture.png", "A");
+    const auto texB = work.write("dir_b/texture.png", "B");
+    const auto texC = work.write("dir_c/texture.png", "C");
+
+    // Hardlinked sidecar in dir_b and symlinked sidecar in dir_c both point to dir_a/model.mtl.
+    std::filesystem::create_hard_link(mtlA, dirB / "model.mtl");
+    std::filesystem::create_symlink(mtlA, dirC / "model.mtl");
+
+    const auto loaded = loadPreviewLibraries("", {objA.string(), objB.string(), objC.string()});
+    REQUIRE(loaded.owned.size() == 3);
+    REQUIRE(loaded.bySide[0] != loaded.bySide[1]);
+    REQUIRE(loaded.bySide[0] != loaded.bySide[2]);
+    REQUIRE(loaded.bySide[1] != loaded.bySide[2]);
+    REQUIRE(loaded.bySide[0]->diffuseMaps.at("mat") == texA.lexically_normal());
+    REQUIRE(loaded.bySide[1]->diffuseMaps.at("mat") == texB.lexically_normal());
+    REQUIRE(loaded.bySide[2]->diffuseMaps.at("mat") == texC.lexically_normal());
+
+    // Same-directory reuse stays intact for equivalent paths and same-directory links.
+    const auto sameObj = work.write("dir_a/other.obj", "v 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl mat\nf 1 2 3\n");
+    std::filesystem::create_symlink(mtlA, dirA / "other.mtl");
+    const auto reused =
+        loadPreviewLibraries("", {objA.string(), (dirA / "." / "model.obj").string(), sameObj.string()});
+    REQUIRE(reused.owned.size() == 1);
+    REQUIRE(reused.bySide[0] == reused.bySide[1]);
+    REQUIRE(reused.bySide[0] == reused.bySide[2]);
 }

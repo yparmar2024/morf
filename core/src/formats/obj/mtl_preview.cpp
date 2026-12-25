@@ -24,6 +24,18 @@ namespace Morf {
                 }
         };
 
+        std::string_view stripComment(std::string_view line) {
+            bool inQuotes = false;
+            for (std::size_t i = 0; i < line.size(); ++i) {
+                if (line[i] == '"') {
+                    inQuotes = !inQuotes;
+                } else if (line[i] == '#' && !inQuotes) {
+                    return line.substr(0, i);
+                }
+            }
+            return line;
+        }
+
         std::string_view trimWhitespace(std::string_view view, const std::ctype<char>& whitespace) {
             std::size_t start = 0;
             while (start < view.size() && whitespace.is(std::ctype_base::space, view[start])) ++start;
@@ -78,7 +90,7 @@ namespace Morf {
 
         while (file.readLine(line)) {
             ++lineNumber;
-            line = line.substr(0, line.find('#'));
+            line = stripComment(line);
             const auto keyword = takeToken(line, whitespace);
             if (keyword.empty()) continue;
 
@@ -141,7 +153,8 @@ namespace Morf {
                 }
                 std::filesystem::path mapPath(rawPath);
                 if (mapPath.is_relative() && !path.parent_path().empty()) mapPath = path.parent_path() / mapPath;
-                library.diffuseMaps.emplace(currentMaterial, mapPath.lexically_normal());
+                // Preserve the joined path so the OS resolves symlinks before '..' segments.
+                library.diffuseMaps.emplace(currentMaterial, std::move(mapPath));
             }
         }
 

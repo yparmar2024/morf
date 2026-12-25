@@ -35,8 +35,8 @@ namespace Morf {
                                                                     hasPreview ? &names[2] : nullptr};
         const std::array<FaceTexCoords*, 2> faceTexCoords = {hasTextures ? &texCoords[0] : nullptr,
                                                              hasTextures ? &texCoords[2] : nullptr};
-        const auto [baseModel, targetModel] = loadObjModels(
-            std::array{baseFilePath, targetFilePath}, {"Base model", "Target model"}, faceNames, faceTexCoords);
+        const auto [baseModel, targetModel] = loadObjModels(std::array{baseFilePath, targetFilePath},
+                                                            {"Base model", "Target model"}, faceNames, faceTexCoords);
         DeltaSources sources;
         auto* tracked = hasPreview ? &sources : nullptr;
         Delta delta = MeshDiff::computeDelta(baseModel, targetModel, tracked);

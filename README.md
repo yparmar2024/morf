@@ -12,13 +12,17 @@ Currently **experimental and OBJ-only**. The long-term goal is semantic version 
 
 Requires CMake 3.16+, a C++17 compiler, and Git. Dependencies are configured by CMake.
 
+Pass a bounded job count (such as `8` or your CPU core count) to `--parallel`. With `Unix Makefiles`, bare `--parallel` passes an unbounded `-j` to `make` and can thrash on fresh builds.
+
 ```sh
 git clone https://github.com/yparmar2024/morf.git
 cd morf
 cmake -S . -B build -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DBUILD_TESTING=OFF
-cmake --build build --parallel
+cmake --build build --parallel 8
 ./build/cli/morf --help
 ```
+
+To rebuild only the `morf` executable from an existing build directory (skipping test targets when `BUILD_TESTING=ON`), run `cmake --build build --parallel 8 --target morf`.
 
 For the commands below, add `build/cli` to your `PATH` or use the executable's full path.
 
@@ -49,7 +53,9 @@ morf merge --mtl scene.mtl base.obj ours.obj theirs.obj
 
 Without `--mtl`, Morf automatically looks for a same-stem `.mtl` sidecar next to each original input OBJ (including Git LFS pointers before temporary expansion) and ignores `mtllib` directives for discovery. A missing sidecar leaves that side neutral; if no sidecar exists, Morf keeps its default non-preview view.
 
-Passing `--mtl` overrides all sidecars and reads diffuse RGB colors from one shared MTL library for every input. Unassigned faces and faces without a usable color appear gray. Turn off **Geometry tints** to see the shaded material colors alone. Solid outlines mark additions and dashed outlines mark removals.
+Passing `--mtl` overrides all sidecars and reads diffuse RGB colors and `map_Kd` textures from one shared MTL library for every input. Unassigned faces and faces without a usable color appear gray. Turn off **Geometry tints** to see the shaded material colors alone. Solid outlines mark additions and dashed outlines mark removals.
+
+Diffuse textures referenced via `map_Kd` are previewed when a face carries full vertex texture coordinates (`vt`); relative paths resolve against the declaring MTL's directory. Only the texture path (with optional surrounding double quotes) is parsed — `map_Kd` option flags (such as `-s`, `-o`, or `-clamp`) are not supported. Faces without a usable texture or full UVs fall back to `Kd` (or neutral gray).
 
 Libraries are read-only. Saving a merge while previewing materials requires explicit confirmation because saving discards material library references and face assignments (along with UVs, normals, and smoothing).
 

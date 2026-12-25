@@ -44,6 +44,7 @@ namespace Morf {
     uniform sampler2D texture0;
     uniform vec4 colDiffuse;
     uniform vec4 changeTint;
+    uniform float useMaterials;
     uniform vec4 ambient;
     uniform vec3 lightPos;
     uniform vec4 lightColor;
@@ -53,9 +54,13 @@ namespace Morf {
         vec3 lightDir = normalize(lightPos);
         float diff = abs(dot(normal, lightDir));
         vec4 texel = texture(texture0, fragTexCoord);
-        vec4 surface = texel * fragColor * colDiffuse;
-        vec3 tinted = mix(surface.rgb, changeTint.rgb, changeTint.a);
-        finalColor = vec4(tinted * (ambient.rgb + diff * lightColor.rgb), surface.a);
+        vec4 material = fragColor * colDiffuse;
+        vec4 surface = texel * material;
+        // Neutral gray matches MaterialPreview's fallback diffuse color, ignoring texture alpha when off.
+        vec3 baseColor = mix(vec3(0.72), surface.rgb, useMaterials);
+        float baseAlpha = mix(material.a, surface.a, useMaterials);
+        vec3 tinted = mix(baseColor, changeTint.rgb, changeTint.a);
+        finalColor = vec4(tinted * (ambient.rgb + diff * lightColor.rgb), baseAlpha);
     }
     )";
 
@@ -155,8 +160,8 @@ namespace Morf {
                 bool operator()(const VertexKey& a, const VertexKey& b) const {
                     return a.position.x == b.position.x && a.position.y == b.position.y &&
                            a.position.z == b.position.z && a.normal.x == b.normal.x && a.normal.y == b.normal.y &&
-                           a.normal.z == b.normal.z && a.texCoord.x == b.texCoord.x &&
-                           a.texCoord.y == b.texCoord.y && a.color == b.color;
+                           a.normal.z == b.normal.z && a.texCoord.x == b.texCoord.x && a.texCoord.y == b.texCoord.y &&
+                           a.color == b.color;
                 }
         };
 
@@ -367,14 +372,22 @@ namespace Morf {
     }
 
     const Texture2D* MeshRenderer::loadTexture(const std::filesystem::path& path) {
+        const std::string rawKey = path.string();
+        if (const auto memo = texturePathCache_.find(rawKey); memo != texturePathCache_.end()) return memo->second;
+
         const std::string key = canonicalTextureKey(path);
         const auto existing = textureCache_.find(key);
-        if (existing != textureCache_.end()) return existing->second ? &*existing->second : nullptr;
+        if (existing != textureCache_.end()) {
+            const Texture2D* ptr = existing->second ? &*existing->second : nullptr;
+            texturePathCache_.emplace(rawKey, ptr);
+            return ptr;
+        }
 
         std::error_code statusError;
         if (!std::filesystem::is_regular_file(path, statusError) || statusError) {
             std::cerr << "WARNING: Diffuse texture '" << path.string() << "' could not be found; falling back to Kd.\n";
             textureCache_.emplace(key, std::nullopt);
+            texturePathCache_.emplace(rawKey, nullptr);
             return nullptr;
         }
 
@@ -382,6 +395,7 @@ namespace Morf {
         if (!image.data) {
             std::cerr << "WARNING: Failed to decode diffuse texture '" << path.string() << "'; falling back to Kd.\n";
             textureCache_.emplace(key, std::nullopt);
+            texturePathCache_.emplace(rawKey, nullptr);
             return nullptr;
         }
 
@@ -390,12 +404,15 @@ namespace Morf {
         if (texture.id == 0) {
             std::cerr << "WARNING: Failed to upload diffuse texture '" << path.string() << "'; falling back to Kd.\n";
             textureCache_.emplace(key, std::nullopt);
+            texturePathCache_.emplace(rawKey, nullptr);
             return nullptr;
         }
 
         SetTextureWrap(texture, TEXTURE_WRAP_REPEAT);
         auto [it, inserted] = textureCache_.emplace(key, texture);
-        return &*it->second;
+        const Texture2D* ptr = &*it->second;
+        texturePathCache_.emplace(rawKey, ptr);
+        return ptr;
     }
 
     bool MeshRenderer::commonBasePrefixMatchesSide(const ComparisonSession& session, std::size_t count,
@@ -524,10 +541,6 @@ namespace Morf {
                     textures.clear();
                     sources.clear();
                 }
-            } else {
-                // Untracked ComparisonSession allows empty sources even with a MaterialPreview pointer.
-                const unsigned char alpha = static_cast<unsigned char>(overlay ? 195 : 255);
-                colors.assign(count, {LIGHTGRAY.r, LIGHTGRAY.g, LIGHTGRAY.b, alpha});
             }
             defaultColor = WHITE;
             if (change != Change::None) {
@@ -629,6 +642,7 @@ namespace Morf {
     }
 
     void MeshRenderer::unloadTextures() {
+        texturePathCache_.clear();
         for (auto& [key, texture] : textureCache_) {
             if (texture && texture->id != 0) UnloadTexture(*texture);
         }
@@ -816,6 +830,7 @@ namespace Morf {
 
     void MeshRenderer::setChangeTint(Change change) const {
         if (!preview_) return;
+        const float useMaterials = showMaterials_ ? 1.0f : 0.0f;
         float tint[4]{};
         if (showTints_ && change == Change::Added) {
             tint[1] = 1.0f;
@@ -826,6 +841,7 @@ namespace Morf {
             tint[1] = 0.1f;
             tint[3] = 0.45f;
         }
+        SetShaderValue(lighting_, useMaterialsLocation_, &useMaterials, SHADER_UNIFORM_FLOAT);
         SetShaderValue(lighting_, tintLocation_, tint, SHADER_UNIFORM_VEC4);
     }
 
@@ -995,11 +1011,14 @@ namespace Morf {
         const float ambient[4] = {0.5f, 0.5f, 0.5f, 1.0f};
         const float lightDir[3] = {0.5f, 1.0f, 0.8f};
         const float lightCol[4] = {0.9f, 0.9f, 0.9f, 1.0f};
+        const float useMaterials = 1.0f;
 
         SetShaderValue(lighting_, GetShaderLocation(lighting_, "ambient"), ambient, SHADER_UNIFORM_VEC4);
         SetShaderValue(lighting_, GetShaderLocation(lighting_, "lightPos"), lightDir, SHADER_UNIFORM_VEC3);
         SetShaderValue(lighting_, GetShaderLocation(lighting_, "lightColor"), lightCol, SHADER_UNIFORM_VEC4);
         tintLocation_ = GetShaderLocation(lighting_, "changeTint");
+        useMaterialsLocation_ = GetShaderLocation(lighting_, "useMaterials");
+        SetShaderValue(lighting_, useMaterialsLocation_, &useMaterials, SHADER_UNIFORM_FLOAT);
         // Leave a little depth separation for the coplanar polygon outlines.
         const float depthBias = preview_ ? 0.0000005f : 0.0f;
         SetShaderValue(lighting_, GetShaderLocation(lighting_, "depthBias"), &depthBias, SHADER_UNIFORM_FLOAT);

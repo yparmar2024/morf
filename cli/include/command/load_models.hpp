@@ -36,6 +36,14 @@ namespace Morf {
         return sidecar;
     }
 
+    inline bool sameParentDirectory(const std::filesystem::path& a, const std::filesystem::path& b) {
+        if (a == b) return true;
+        const auto dirA = a.empty() ? std::filesystem::path(".") : a;
+        const auto dirB = b.empty() ? std::filesystem::path(".") : b;
+        std::error_code equivError;
+        return std::filesystem::equivalent(dirA, dirB, equivError) && !equivError;
+    }
+
     inline LoadedPreviewLibraries
     loadPreviewLibraries(const std::string& explicitMtlPath,
                          const std::array<std::optional<std::string>, 3>& sidecarSourcePaths) {
@@ -61,12 +69,15 @@ namespace Morf {
                 continue;
             }
 
-            // Reuse an already-loaded library when multiple sides resolve to the same file.
+            // Reuse an already-loaded library only when both sides resolve to the same file
+            // in the same directory, so relative map_Kd paths stay anchored to each MTL's directory.
             const MaterialLibrary* existing = nullptr;
             for (std::size_t i = 0; i < result.paths.size(); ++i) {
                 std::error_code equivError;
-                if (sidecar == result.paths[i] ||
-                    (std::filesystem::equivalent(sidecar, result.paths[i], equivError) && !equivError)) {
+                const bool sameFile =
+                    sidecar == result.paths[i] ||
+                    (std::filesystem::equivalent(sidecar, result.paths[i], equivError) && !equivError);
+                if (sameFile && sameParentDirectory(sidecar.parent_path(), result.paths[i].parent_path())) {
                     existing = result.owned[i].get();
                     break;
                 }
@@ -126,15 +137,15 @@ namespace Morf {
         ScopedPhase loading("Load OBJ inputs (wall)");
         std::array<std::future<PolygonMesh>, Count> loads;
         for (std::size_t i = 0; i < Count; ++i) {
-            loads[i] = std::async(std::launch::async, [&paths, &diagnostics, &workerPhases, timingEnabled,
-                                                       label = labels[i], names = faceNames[i],
-                                                       texCoords = faceTexCoords[i], i] {
-                PhaseTimings timings(timingEnabled, workerPhases[i]);
-                ScopedPhase phase(label);
-                const auto parsed = ObjIO::parse(paths[i], diagnostics[i], names);
-                if (texCoords) *texCoords = extractFaceTexCoords(parsed);
-                return ObjIO::convert(parsed);
-            });
+            loads[i] =
+                std::async(std::launch::async, [&paths, &diagnostics, &workerPhases, timingEnabled, label = labels[i],
+                                                names = faceNames[i], texCoords = faceTexCoords[i], i] {
+                    PhaseTimings timings(timingEnabled, workerPhases[i]);
+                    ScopedPhase phase(label);
+                    const auto parsed = ObjIO::parse(paths[i], diagnostics[i], names);
+                    if (texCoords) *texCoords = extractFaceTexCoords(parsed);
+                    return ObjIO::convert(parsed);
+                });
         }
 
         // Report warnings and propagate errors in input order.

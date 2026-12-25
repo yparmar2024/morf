@@ -16,7 +16,7 @@ namespace Morf {
             const float panSens = 0.003f;
 
             void updateCamera();
-            void fitModel(const MeshRenderer& renderer, bool split, bool preview);
+            void fitModel(const MeshRenderer& renderer, Rectangle viewport, bool split);
             void focusOnFace(const ComparisonSession& session);
 
         public:

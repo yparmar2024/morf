@@ -47,12 +47,15 @@ namespace Morf {
 
             const MaterialPreview* preview_;
             std::unordered_map<std::string, std::optional<Texture2D>> textureCache_;
+            std::unordered_map<std::string, const Texture2D*> texturePathCache_;
             Shader lighting_{};
             std::optional<BoundingBox> bounds_;
             std::uint64_t cachedSessionId_ = 0;
             ComparisonSession::FaceRevisions cachedRevisions_{};
             int tintLocation_ = -1;
+            int useMaterialsLocation_ = -1;
             bool showTints_ = true;
+            bool showMaterials_ = true;
             bool cachedResolved_ = false;
             bool hasCache_ = false;
 
@@ -88,6 +91,9 @@ namespace Morf {
             void updateModels(const ComparisonSession& session);
             std::optional<BoundingBox> bounds() const { return bounds_; }
             void setShowTints(bool show) { showTints_ = show; }
+            void setShowMaterials(bool show) {
+                if (preview_) showMaterials_ = show;
+            }
             void drawFullView() const;
             void drawLeftView() const;
             void drawRightView() const;
