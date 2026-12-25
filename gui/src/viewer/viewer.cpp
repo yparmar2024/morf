@@ -33,6 +33,8 @@ namespace Morf {
         // Maximize after initialization so drawing and mouse input use the same content area.
         InitWindow(960, 540, "morf - Raylib Viewer");
         if (!IsWindowReady()) throw std::runtime_error("Failed to initialize viewer window.");
+        // Handle Escape explicitly so dialogs dismiss cleanly without exiting the app.
+        SetExitKey(KEY_NULL);
         SetWindowMinSize(std::max(620, GetMonitorWidth(0) / 2), std::max(320, GetMonitorHeight(0) / 2));
         MaximizeWindow();
         rlDisableBackfaceCulling();
@@ -45,8 +47,9 @@ namespace Morf {
         ViewerUi ui(preview != nullptr);
         renderer.createModels(session);
 
+        const auto initialLayout = ui.layout(GetScreenWidth(), GetScreenHeight(), !session.isResolved());
         if (preview || session.isResolved())
-            fitModel(renderer, !session.isResolved(), preview != nullptr);
+            fitModel(renderer, initialLayout.viewport, !session.isResolved());
         else
             focusOnFace(session);
         startup.stop();
@@ -56,61 +59,101 @@ namespace Morf {
         ViewerUi::Dialog dialog = ViewerUi::Dialog::None;
         bool saveRequested = false;
         while (!exitRequested) {
+            const int screenWidth = GetScreenWidth();
+            const int screenHeight = GetScreenHeight();
+            const bool split = !session.isResolved();
+            const auto frameLayout = ui.layout(screenWidth, screenHeight, split);
+
             if (WindowShouldClose()) {
                 if (session.getMode() == "diff") break;
                 dialog = dialog == ViewerUi::Dialog::GeometrySave ? ViewerUi::Dialog::None : ViewerUi::Dialog::Leave;
             }
-            if (ui.cameraEnabled(!session.isResolved(), dialog != ViewerUi::Dialog::None)) updateCamera();
-            if (dialog == ViewerUi::Dialog::None && IsKeyPressed(KEY_F))
-                fitModel(renderer, !session.isResolved(), preview != nullptr);
+
+            if (IsKeyPressed(KEY_ESCAPE)) {
+                if (dialog != ViewerUi::Dialog::None) {
+                    dialog = ViewerUi::Dialog::None;
+                } else if (session.getMode() == "diff") {
+                    exitRequested = true;
+                } else {
+                    dialog = ViewerUi::Dialog::Leave;
+                }
+            }
+
+            if (ui.cameraEnabled(frameLayout, dialog != ViewerUi::Dialog::None)) updateCamera();
+
+            using Action = ViewerUi::Action;
+            Action keyAction = Action::None;
+            if (dialog == ViewerUi::Dialog::None) {
+                if (IsKeyPressed(KEY_F)) keyAction = Action::Fit;
+                if (IsKeyPressed(KEY_TAB)) keyAction = Action::ToggleSidebar;
+                if (preview && IsKeyPressed(KEY_T)) keyAction = Action::ToggleTints;
+                if (preview && IsKeyPressed(KEY_M)) keyAction = Action::ToggleMaterials;
+                if (split && (IsKeyPressed(KEY_LEFT) || IsKeyPressed(KEY_LEFT_BRACKET))) keyAction = Action::Previous;
+                if (split && (IsKeyPressed(KEY_RIGHT) || IsKeyPressed(KEY_RIGHT_BRACKET))) keyAction = Action::Next;
+            }
 
             BeginDrawing();
 
-            ClearBackground({36, 43, 56, 255});
+            ClearBackground({29, 35, 46, 255});
 
-            // OpenGL viewports use framebuffer pixels; GUI and mouse coordinates use window units.
+            // OpenGL viewports use bottom-left framebuffer pixels; GUI/mouse use top-left window units.
             const int renderWidth = GetRenderWidth();
             const int renderHeight = GetRenderHeight();
+            const float scaleX =
+                screenWidth > 0 ? static_cast<float>(renderWidth) / static_cast<float>(screenWidth) : 1.0f;
+            const float scaleY =
+                screenHeight > 0 ? static_cast<float>(renderHeight) / static_cast<float>(screenHeight) : 1.0f;
+            const int vpX = std::clamp(static_cast<int>(std::lround(frameLayout.viewport.x * scaleX)), 0, renderWidth);
+            const int vpY =
+                std::clamp(static_cast<int>(std::lround((static_cast<float>(screenHeight) -
+                                                         (frameLayout.viewport.y + frameLayout.viewport.height)) *
+                                                        scaleY)),
+                           0, renderHeight);
+            const int vpW =
+                std::clamp(static_cast<int>(std::lround(frameLayout.viewport.width * scaleX)), 0, renderWidth - vpX);
+            const int vpH =
+                std::clamp(static_cast<int>(std::lround(frameLayout.viewport.height * scaleY)), 0, renderHeight - vpY);
             const auto clipPlanes = computeClipPlanes(camera_, renderer.bounds());
 
-            if (session.isResolved()) {
-                if (renderWidth > 0 && renderHeight > 0) {
+            if (!split) {
+                if (vpW > 0 && vpH > 0) {
+                    rlViewport(vpX, vpY, vpW, vpH);
                     BeginMode3D(camera_);
-                    applyPerspectiveProjection(
-                        camera_, static_cast<double>(renderWidth) / static_cast<double>(renderHeight), clipPlanes);
+                    applyPerspectiveProjection(camera_, static_cast<double>(vpW) / static_cast<double>(vpH),
+                                               clipPlanes);
                     renderer.drawFullView();
                     EndMode3D();
                 }
             } else {
-                const int leftWidth = renderWidth / 2;
-                const int rightWidth = renderWidth - leftWidth;
-                if (renderHeight > 0 && leftWidth > 0) {
-                    rlViewport(0, 0, leftWidth, renderHeight);
+                const int leftWidth = vpW / 2;
+                const int rightWidth = vpW - leftWidth;
+                if (vpH > 0 && leftWidth > 0) {
+                    rlViewport(vpX, vpY, leftWidth, vpH);
                     BeginMode3D(camera_);
-                    applyPerspectiveProjection(
-                        camera_, static_cast<double>(leftWidth) / static_cast<double>(renderHeight), clipPlanes);
+                    applyPerspectiveProjection(camera_, static_cast<double>(leftWidth) / static_cast<double>(vpH),
+                                               clipPlanes);
                     renderer.drawLeftView();
                     renderer.drawHighlight(session);
                     EndMode3D();
                 }
 
-                if (renderHeight > 0 && rightWidth > 0) {
-                    rlViewport(leftWidth, 0, rightWidth, renderHeight);
+                if (vpH > 0 && rightWidth > 0) {
+                    rlViewport(vpX + leftWidth, vpY, rightWidth, vpH);
                     BeginMode3D(camera_);
-                    applyPerspectiveProjection(
-                        camera_, static_cast<double>(rightWidth) / static_cast<double>(renderHeight), clipPlanes);
+                    applyPerspectiveProjection(camera_, static_cast<double>(rightWidth) / static_cast<double>(vpH),
+                                               clipPlanes);
                     renderer.drawRightView();
                     renderer.drawHighlight(session);
                     EndMode3D();
                 }
-
-                rlViewport(0, 0, renderWidth, renderHeight);
             }
 
-            using Action = ViewerUi::Action;
-            const auto action = ui.draw(session, dialog);
+            rlViewport(0, 0, renderWidth, renderHeight);
+
+            const auto uiAction = ui.draw(session, frameLayout, dialog);
             EndDrawing();
 
+            const Action action = uiAction != Action::None ? uiAction : keyAction;
             switch (action) {
             case Action::Exit:
             case Action::Discard:
@@ -132,11 +175,19 @@ namespace Morf {
                 dialog = ViewerUi::Dialog::None;
                 break;
             case Action::ToggleTints:
-                renderer.setShowTints(ui.toggleTints());
+                if (preview) renderer.setShowTints(ui.toggleTints());
                 break;
-            case Action::Fit:
-                fitModel(renderer, !session.isResolved(), preview != nullptr);
+            case Action::ToggleMaterials:
+                if (preview) renderer.setShowMaterials(ui.toggleMaterials());
                 break;
+            case Action::ToggleSidebar:
+                ui.toggleSidebar();
+                break;
+            case Action::Fit: {
+                const auto fitLayout = ui.layout(screenWidth, screenHeight, !session.isResolved());
+                fitModel(renderer, fitLayout.viewport, !session.isResolved());
+                break;
+            }
             case Action::Previous:
                 session.prevConflict();
                 focusOnFace(session);
@@ -146,17 +197,21 @@ namespace Morf {
                 focusOnFace(session);
                 break;
             case Action::Ours:
-            case Action::Theirs:
+            case Action::Theirs: {
                 if (action == Action::Ours)
                     session.acceptOurs();
                 else
                     session.acceptTheirs();
                 renderer.createModels(session);
-                if (session.isResolved())
-                    fitModel(renderer, false, preview != nullptr);
-                else
+                const bool nowSplit = !session.isResolved();
+                if (!nowSplit) {
+                    const auto nextLayout = ui.layout(screenWidth, screenHeight, false);
+                    fitModel(renderer, nextLayout.viewport, false);
+                } else {
                     focusOnFace(session);
+                }
                 break;
+            }
             case Action::None:
                 break;
             }
@@ -165,12 +220,11 @@ namespace Morf {
         return saveRequested;
     }
 
-    void Viewer::fitModel(const MeshRenderer& renderer, bool split, bool preview) {
+    void Viewer::fitModel(const MeshRenderer& renderer, Rectangle viewport, bool split) {
         const auto box = renderer.bounds();
-        const float height = GetScreenHeight();
-        const float width = GetScreenWidth() / (split ? 2.0f : 1.0f);
-        const float margin = static_cast<float>(
-            std::max(ViewerUi::headerHeightFor(preview), split ? ViewerUi::toolbarHeight : ViewerUi::footerHeight));
+        const float height = viewport.height;
+        const float width = viewport.width / (split ? 2.0f : 1.0f);
+        constexpr float margin = 20.0f;
         if (!box) return;
         fitCameraToBounds(camera_, *box, width, height, margin);
     }

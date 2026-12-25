@@ -3,12 +3,22 @@
 #include "raylib.h"
 
 namespace Morf {
+    struct ViewerLayout {
+            Rectangle topBar{};
+            Rectangle bottomBar{};
+            Rectangle sidebar{};
+            Rectangle viewport{};
+            bool sidebarOpen = false;
+            bool sidebarOverlay = false;
+    };
+
     class ViewerUi {
         public:
-            static constexpr int headerHeight = 60;
-            static constexpr int toolbarHeight = 68;
-            static constexpr int footerHeight = 38;
-            static constexpr int headerHeightFor(bool preview) { return headerHeight + (preview ? 36 : 0); }
+            static constexpr int topBarHeight = 46;
+            static constexpr int bottomBarHeight = 44;
+            static constexpr int splitBottomBarHeight = 50;
+            static constexpr int minDockedWidth = 860;
+            static constexpr int sidebarWidth = 240;
 
             enum class Dialog { None, Leave, GeometrySave };
 
@@ -16,6 +26,8 @@ namespace Morf {
                 None,
                 Fit,
                 ToggleTints,
+                ToggleMaterials,
+                ToggleSidebar,
                 Exit,
                 Leave,
                 SaveAndExit,
@@ -33,9 +45,15 @@ namespace Morf {
             ViewerUi(const ViewerUi&) = delete;
             ViewerUi& operator=(const ViewerUi&) = delete;
 
-            bool cameraEnabled(bool split, bool confirming);
-            Action draw(const ComparisonSession& session, Dialog dialog);
+            ViewerLayout layout(int screenWidth, int screenHeight, bool split) const;
+            bool cameraEnabled(const ViewerLayout& layout, bool confirming);
+            Action draw(const ComparisonSession& session, const ViewerLayout& layout, Dialog dialog);
             bool toggleTints() { return showTints_ = !showTints_; }
+            bool toggleMaterials() {
+                if (preview_) showMaterials_ = !showMaterials_;
+                return preview_ && showMaterials_;
+            }
+            bool toggleSidebar() { return sidebarOpen_ = !sidebarOpen_; }
 
         private:
             Font regular_;
@@ -46,11 +64,15 @@ namespace Morf {
             bool modal_ = false;
             bool preview_;
             bool showTints_ = true;
+            bool showMaterials_ = true;
+            bool sidebarOpen_ = false;
 
-            void button(Rectangle bounds, Action action, const char* text, Color fill, int icon = 0);
-            void header(const ComparisonSession& session);
-            void toolbar(const ComparisonSession& session);
-            void previewControls();
+            void button(Rectangle bounds, Action action, const char* text, Color fill, int icon = 0,
+                        bool outlined = false);
+            void toggle(Rectangle bounds, Action action, const char* text, bool active);
+            void header(const ComparisonSession& session, const ViewerLayout& layout);
+            void toolbar(const ComparisonSession& session, const ViewerLayout& layout);
+            void panel(const ComparisonSession& session, const ViewerLayout& layout);
             void confirmation(bool resolved, Dialog dialog);
     };
 } // namespace Morf
