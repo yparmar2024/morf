@@ -375,6 +375,14 @@ namespace Morf {
         const std::string rawKey = path.string();
         if (const auto memo = texturePathCache_.find(rawKey); memo != texturePathCache_.end()) return memo->second;
 
+        // Check existence before canonicalizing so 'missing/../image.png' cannot alias valid 'image.png'.
+        std::error_code statusError;
+        if (!std::filesystem::is_regular_file(path, statusError) || statusError) {
+            std::cerr << "WARNING: Diffuse texture '" << path.string() << "' could not be found; falling back to Kd.\n";
+            texturePathCache_.emplace(rawKey, nullptr);
+            return nullptr;
+        }
+
         const std::string key = canonicalTextureKey(path);
         const auto existing = textureCache_.find(key);
         if (existing != textureCache_.end()) {
@@ -383,18 +391,9 @@ namespace Morf {
             return ptr;
         }
 
-        std::error_code statusError;
-        if (!std::filesystem::is_regular_file(path, statusError) || statusError) {
-            std::cerr << "WARNING: Diffuse texture '" << path.string() << "' could not be found; falling back to Kd.\n";
-            textureCache_.emplace(key, std::nullopt);
-            texturePathCache_.emplace(rawKey, nullptr);
-            return nullptr;
-        }
-
         Image image = LoadImage(path.string().c_str());
         if (!image.data) {
             std::cerr << "WARNING: Failed to decode diffuse texture '" << path.string() << "'; falling back to Kd.\n";
-            textureCache_.emplace(key, std::nullopt);
             texturePathCache_.emplace(rawKey, nullptr);
             return nullptr;
         }
@@ -403,7 +402,6 @@ namespace Morf {
         UnloadImage(image);
         if (texture.id == 0) {
             std::cerr << "WARNING: Failed to upload diffuse texture '" << path.string() << "'; falling back to Kd.\n";
-            textureCache_.emplace(key, std::nullopt);
             texturePathCache_.emplace(rawKey, nullptr);
             return nullptr;
         }
@@ -423,18 +421,31 @@ namespace Morf {
 
         const bool tryTextures = preview_->hasAnyDiffuseMaps();
         struct PathInfo {
-                std::string key;
                 const Texture2D* texture = nullptr;
-                bool lookedUp = false;
+                bool resolved = false;
+                bool unloadedValid = false;
         };
         std::unordered_map<const std::filesystem::path*, PathInfo> pathCache;
-        const auto resolvePath = [&](const std::filesystem::path* mapPath, bool lookupTexture) -> const PathInfo& {
+        const auto resolvePath = [&](const std::filesystem::path* mapPath) -> const PathInfo& {
             auto& info = pathCache[mapPath];
-            if (info.key.empty()) info.key = canonicalTextureKey(*mapPath);
-            if (lookupTexture && !info.lookedUp) {
-                const auto it = textureCache_.find(info.key);
-                info.texture = (it != textureCache_.end() && it->second) ? &*it->second : nullptr;
-                info.lookedUp = true;
+            if (info.resolved) return info;
+            info.resolved = true;
+
+            // Mirror loadTexture(): check raw-path memo and file existence before canonicalizing so
+            // 'missing/../image.png' cannot alias a valid 'image.png' in textureCache_.
+            const std::string rawKey = mapPath->string();
+            if (const auto memo = texturePathCache_.find(rawKey); memo != texturePathCache_.end()) {
+                info.texture = memo->second;
+                return info;
+            }
+            std::error_code statusError;
+            if (!std::filesystem::is_regular_file(*mapPath, statusError) || statusError) return info;
+
+            const std::string key = canonicalTextureKey(*mapPath);
+            if (const auto it = textureCache_.find(key); it != textureCache_.end() && it->second) {
+                info.texture = &*it->second;
+            } else {
+                info.unloadedValid = true;
             }
             return info;
         };
@@ -449,37 +460,43 @@ namespace Morf {
             const std::size_t cornerCount = faces.indices[faceIdx].size();
             const std::filesystem::path* baseMap = nullptr;
             const std::filesystem::path* sideMap = nullptr;
-            bool baseHasTex = false;
-            bool sideHasTex = false;
+            bool baseEligible = false;
+            bool sideEligible = false;
             if (tryTextures) {
                 baseMap = preview_->diffuseMap(baseRef.side, baseRef.sourceFace);
                 if (baseMap && baseTexCoords.hasFullFace(baseRef.sourceFace) &&
                     baseTexCoords.cornerCount(baseRef.sourceFace) == cornerCount) {
-                    baseHasTex = true;
+                    baseEligible = true;
                 }
                 sideMap = preview_->diffuseMap(sideRef.side, sideRef.sourceFace);
                 const auto& sideTexCoords = preview_->faceTexCoords(sideRef.side);
                 if (sideMap && sideTexCoords.hasFullFace(sideRef.sourceFace) &&
                     sideTexCoords.cornerCount(sideRef.sourceFace) == cornerCount) {
-                    sideHasTex = true;
+                    sideEligible = true;
                 }
             }
 
-            if (baseHasTex != sideHasTex) return false;
-            if (baseHasTex) {
-                const auto& sideInfo = resolvePath(sideMap, true);
-                const bool samePath = (baseMap == sideMap) || (resolvePath(baseMap, false).key == sideInfo.key);
-                if (!samePath) return false;
-                if (sideInfo.texture) {
-                    const auto& sideTexCoords = preview_->faceTexCoords(sideRef.side);
-                    for (std::size_t k = 0; k < cornerCount; ++k) {
-                        const auto a = baseTexCoords.corner(baseRef.sourceFace, k);
-                        const auto b = sideTexCoords.corner(sideRef.sourceFace, k);
-                        if (a.u != b.u || a.v != b.v) return false;
-                    }
-                    continue;
+            const Texture2D* baseTex = nullptr;
+            const Texture2D* sideTex = nullptr;
+            if (baseEligible) {
+                const auto& baseInfo = resolvePath(baseMap);
+                if (baseInfo.unloadedValid) return false;
+                baseTex = baseInfo.texture;
+            }
+            if (sideEligible) {
+                const auto& sideInfo = resolvePath(sideMap);
+                if (sideInfo.unloadedValid) return false;
+                sideTex = sideInfo.texture;
+            }
+            if (baseTex != sideTex) return false;
+            if (baseTex) {
+                const auto& sideTexCoords = preview_->faceTexCoords(sideRef.side);
+                for (std::size_t k = 0; k < cornerCount; ++k) {
+                    const auto a = baseTexCoords.corner(baseRef.sourceFace, k);
+                    const auto b = sideTexCoords.corner(sideRef.sourceFace, k);
+                    if (a.u != b.u || a.v != b.v) return false;
                 }
-                // Texture failed to load on this path; fall back to comparing Kd colors below.
+                continue;
             }
 
             const auto baseRgb = preview_->color(baseRef.side, baseRef.sourceFace);
