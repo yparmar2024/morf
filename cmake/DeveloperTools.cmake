@@ -49,7 +49,7 @@ if(MORF_CPPCHECK AND CMAKE_EXPORT_COMPILE_COMMANDS AND CMAKE_GENERATOR MATCHES "
             list(APPEND morf_cppcheck_filters "--file-filter=${source}")
         endforeach()
         set(morf_cppcheck_dependencies)
-        foreach(dependency IN ITEMS raylib libtess2 Catch2)
+        foreach(dependency IN ITEMS raylib libtess2 imgui rlimgui Catch2)
             FetchContent_GetProperties(${dependency} SOURCE_DIR dependency_source)
             if(dependency_source)
                 list(APPEND morf_cppcheck_dependencies "--suppress=*:${dependency_source}/*")
