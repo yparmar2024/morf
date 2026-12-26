@@ -848,7 +848,7 @@ namespace Morf {
 
     void MeshRenderer::setChangeTint(Change change) const {
         if (!preview_) return;
-        const float useMaterials = showMaterials_ ? 1.0f : 0.0f;
+        const float useMaterials = showMaterials_ && (showTints_ || change == Change::None) ? 1.0f : 0.0f;
         float tint[4]{};
         if (showTints_ && change == Change::Added) {
             tint[1] = 1.0f;
