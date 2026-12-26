@@ -24,6 +24,18 @@ namespace Morf {
                 }
         };
 
+        std::string_view stripComment(std::string_view line) {
+            bool inQuotes = false;
+            for (std::size_t i = 0; i < line.size(); ++i) {
+                if (line[i] == '"') {
+                    inQuotes = !inQuotes;
+                } else if (line[i] == '#' && !inQuotes) {
+                    return line.substr(0, i);
+                }
+            }
+            return line;
+        }
+
         std::string_view trimWhitespace(std::string_view view, const std::ctype<char>& whitespace) {
             std::size_t start = 0;
             while (start < view.size() && whitespace.is(std::ctype_base::space, view[start])) ++start;
@@ -78,7 +90,7 @@ namespace Morf {
 
         while (file.readLine(line)) {
             ++lineNumber;
-            line = line.substr(0, line.find('#'));
+            line = stripComment(line);
             const auto keyword = takeToken(line, whitespace);
             if (keyword.empty()) continue;
 
@@ -118,6 +130,31 @@ namespace Morf {
                     continue;
                 }
                 library.colors.emplace(currentMaterial, color);
+            } else if (keyword == "map_Kd") {
+                if (skipBlock) continue;
+                if (currentMaterial.empty()) {
+                    library.warnings.push_back(formatWarning(filePath, lineNumber, "map_Kd defined before newmtl."));
+                    continue;
+                }
+                auto rawPath = trimWhitespace(line, whitespace);
+                if (rawPath.size() >= 2 && rawPath.front() == '"' && rawPath.back() == '"') {
+                    rawPath.remove_prefix(1);
+                    rawPath.remove_suffix(1);
+                }
+                if (rawPath.empty()) {
+                    library.warnings.push_back(
+                        formatWarning(filePath, lineNumber, "missing map_Kd path for '" + currentMaterial + "'."));
+                    continue;
+                }
+                if (library.diffuseMaps.find(currentMaterial) != library.diffuseMaps.end()) {
+                    library.warnings.push_back(formatWarning(
+                        filePath, lineNumber, "duplicate map_Kd definition for '" + currentMaterial + "'."));
+                    continue;
+                }
+                std::filesystem::path mapPath(rawPath);
+                if (mapPath.is_relative() && !path.parent_path().empty()) mapPath = path.parent_path() / mapPath;
+                // Preserve the joined path so the OS resolves symlinks before '..' segments.
+                library.diffuseMaps.emplace(currentMaterial, std::move(mapPath));
             }
         }
 

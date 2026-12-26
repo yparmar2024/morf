@@ -16,8 +16,10 @@
 
 namespace Morf {
     int Diff::run(const std::string& baseFilePath, const std::string& targetFilePath, bool benchmark,
-                  const std::string& mtlPath) {
-        const auto library = loadPreviewLibrary(mtlPath);
+                  const std::string& mtlPath, const std::array<std::string, 2>& sidecarSourcePaths) {
+        const auto libraries = loadPreviewLibraries(
+            mtlPath, {sidecarSourcePaths[0].empty() ? baseFilePath : sidecarSourcePaths[0], std::nullopt,
+                      sidecarSourcePaths[1].empty() ? targetFilePath : sidecarSourcePaths[1]});
         if (!std::filesystem::exists(baseFilePath)) {
             throw std::runtime_error("Base file '" + baseFilePath + "' does not exist.");
         }
@@ -25,16 +27,24 @@ namespace Morf {
             throw std::runtime_error("Target file '" + targetFilePath + "' does not exist.");
         }
 
+        const bool hasPreview = libraries.hasAny();
+        const bool hasTextures = libraries.hasAnyDiffuseMaps();
         MaterialPreview::FaceNames names;
-        const std::array<std::vector<std::string>*, 2> faceNames = {library ? &names[0] : nullptr,
-                                                                    library ? &names[2] : nullptr};
-        const auto [baseModel, targetModel] =
-            loadObjModels(std::array{baseFilePath, targetFilePath}, {"Base model", "Target model"}, faceNames);
+        MaterialPreview::FaceTexCoordsBySide texCoords;
+        const std::array<std::vector<std::string>*, 2> faceNames = {hasPreview ? &names[0] : nullptr,
+                                                                    hasPreview ? &names[2] : nullptr};
+        const std::array<FaceTexCoords*, 2> faceTexCoords = {hasTextures ? &texCoords[0] : nullptr,
+                                                             hasTextures ? &texCoords[2] : nullptr};
+        const auto [baseModel, targetModel] = loadObjModels(std::array{baseFilePath, targetFilePath},
+                                                            {"Base model", "Target model"}, faceNames, faceTexCoords);
         DeltaSources sources;
-        auto* tracked = library ? &sources : nullptr;
+        auto* tracked = hasPreview ? &sources : nullptr;
         Delta delta = MeshDiff::computeDelta(baseModel, targetModel, tracked);
         std::optional<MaterialPreview> preview;
-        if (library) preview.emplace(*library, names, std::array<const DeltaSources*, 2>{nullptr, tracked}, std::cerr);
+        if (hasPreview) {
+            preview.emplace(libraries.bySide, names, std::array<const DeltaSources*, 2>{nullptr, tracked}, std::cerr);
+            if (hasTextures) preview->setFaceTexCoords(std::move(texCoords));
+        }
 
         Viewer viewer;
         const std::array<const std::vector<std::array<float, 3>>*, 3> verticePtrs = {

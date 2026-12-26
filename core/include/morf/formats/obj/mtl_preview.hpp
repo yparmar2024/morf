@@ -17,6 +17,7 @@ namespace Morf {
 
     struct MaterialLibrary {
             std::unordered_map<std::string, MaterialColor> colors;
+            std::unordered_map<std::string, std::filesystem::path> diffuseMaps;
             std::vector<std::string> warnings;
     };
 

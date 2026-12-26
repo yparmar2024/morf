@@ -8,21 +8,28 @@
 #include <climits>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
+#include <iostream>
+#include <limits>
 #include <memory>
 #include <stdexcept>
+#include <system_error>
 #include <unordered_map>
 
 namespace Morf {
     const char* lightingVs = R"(#version 330
     in vec3 vertexPosition;
+    in vec2 vertexTexCoord;
     in vec3 vertexNormal;
     in vec4 vertexColor;
     uniform mat4 mvp;
     uniform mat4 matModel;
     uniform float depthBias;
+    out vec2 fragTexCoord;
     out vec4 fragColor;
     out vec3 fragNormal;
     void main() {
+        fragTexCoord = vertexTexCoord;
         fragColor = vertexColor;
         fragNormal = normalize(vec3(matModel * vec4(vertexNormal, 0.0)));
         gl_Position = mvp * vec4(vertexPosition, 1.0);
@@ -30,8 +37,10 @@ namespace Morf {
     }
     )";
     const char* lightingFs = R"(#version 330
+    in vec2 fragTexCoord;
     in vec4 fragColor;
     in vec3 fragNormal;
+    uniform sampler2D texture0;
     uniform vec4 colDiffuse;
     uniform vec4 changeTint;
     uniform float useMaterials;
@@ -43,17 +52,31 @@ namespace Morf {
         vec3 normal = normalize(fragNormal);
         vec3 lightDir = normalize(lightPos);
         float diff = abs(dot(normal, lightDir));
-        vec4 surface = fragColor * colDiffuse;
-        // Neutral gray matches MaterialPreview's fallback diffuse color.
+        vec4 texel = texture(texture0, fragTexCoord);
+        vec4 material = fragColor * colDiffuse;
+        vec4 surface = texel * material;
+        // Neutral gray matches MaterialPreview's fallback diffuse color, ignoring texture alpha when off.
         vec3 baseColor = mix(vec3(0.72), surface.rgb, useMaterials);
+        float baseAlpha = mix(material.a, surface.a, useMaterials);
         vec3 tinted = mix(baseColor, changeTint.rgb, changeTint.a);
-        finalColor = vec4(tinted * (ambient.rgb + diff * lightColor.rgb), surface.a);
+        finalColor = vec4(tinted * (ambient.rgb + diff * lightColor.rgb), baseAlpha);
     }
     )";
 
+    namespace {
+        std::string canonicalTextureKey(const std::filesystem::path& path) {
+            std::error_code ec;
+            const auto canonical = std::filesystem::weakly_canonical(path, ec);
+            return (ec ? path.lexically_normal() : canonical).string();
+        }
+    } // namespace
+
     static ::Model buildModel(const std::vector<std::array<float, 3>>& vertices,
                               const std::vector<std::vector<std::size_t>>& indices, Color color,
-                              const std::vector<Color>& faceColors) {
+                              const std::vector<Color>& faceColors,
+                              const std::vector<const Texture2D*>& faceTextures = {},
+                              const std::vector<MaterialPreview::FaceRef>& faceSources = {},
+                              const MaterialPreview* preview = nullptr) {
         if (indices.empty()) return {0};
         for (const auto& face : indices) {
             if (face.size() < 3 || face.size() > static_cast<std::size_t>(INT_MAX / 3))
@@ -62,8 +85,30 @@ namespace Morf {
                 if (index >= vertices.size()) throw std::out_of_range("Render face index out of range.");
         }
 
+        // Partition faces by diffuse texture handle (nullptr for untextured / Kd-only faces).
+        struct TextureBucket {
+                const Texture2D* texture = nullptr;
+                std::vector<std::size_t> faces;
+        };
+        std::vector<TextureBucket> buckets;
+        if (faceTextures.empty()) {
+            TextureBucket all;
+            all.faces.reserve(indices.size());
+            for (std::size_t face = 0; face < indices.size(); ++face) all.faces.push_back(face);
+            buckets.push_back(std::move(all));
+        } else {
+            std::unordered_map<const Texture2D*, std::size_t> bucketIndex;
+            for (std::size_t face = 0; face < indices.size(); ++face) {
+                const Texture2D* tex = faceTextures[face];
+                auto [it, inserted] = bucketIndex.emplace(tex, buckets.size());
+                if (inserted) buckets.push_back({tex, {}});
+                buckets[it->second].faces.push_back(face);
+            }
+        }
+
         ::Model model = {0};
         std::vector<Mesh> meshes;
+        std::vector<int> meshMaterialIndices;
         struct MeshCleanup {
                 std::vector<Mesh>& meshes;
                 bool transferred = false;
@@ -76,12 +121,14 @@ namespace Morf {
 
         // Temporary mesh accumulators
         std::vector<float> meshVertices;
+        std::vector<float> meshTexCoords;
         std::vector<float> meshNormals;
         std::vector<unsigned char> meshColors;
         std::vector<unsigned short> meshIndices;
 
         struct VertexKey {
                 Vector3 position, normal;
+                Vector2 texCoord;
                 unsigned int color;
         };
 
@@ -90,25 +137,28 @@ namespace Morf {
                     std::size_t h1 = std::hash<float>{}(key.position.x) ^ (std::hash<float>{}(key.normal.x) << 1);
                     std::size_t h2 = std::hash<float>{}(key.position.y) ^ (std::hash<float>{}(key.normal.y) << 1);
                     std::size_t h3 = std::hash<float>{}(key.position.z) ^ (std::hash<float>{}(key.normal.z) << 1);
-                    return h1 ^ (h2 << 1) ^ (h3 << 2) ^ std::hash<unsigned int>{}(key.color);
+                    std::size_t h4 = std::hash<float>{}(key.texCoord.x) ^ (std::hash<float>{}(key.texCoord.y) << 1);
+                    return h1 ^ (h2 << 1) ^ (h3 << 2) ^ (h4 << 3) ^ std::hash<unsigned int>{}(key.color);
                 }
         };
         struct VertexEqual {
                 bool operator()(const VertexKey& a, const VertexKey& b) const {
                     return a.position.x == b.position.x && a.position.y == b.position.y &&
                            a.position.z == b.position.z && a.normal.x == b.normal.x && a.normal.y == b.normal.y &&
-                           a.normal.z == b.normal.z && a.color == b.color;
+                           a.normal.z == b.normal.z && a.texCoord.x == b.texCoord.x && a.texCoord.y == b.texCoord.y &&
+                           a.color == b.color;
                 }
         };
 
         std::unordered_map<VertexKey, unsigned short, VertexHash, VertexEqual> vertexMap;
 
-        auto createMesh = [&]() -> void {
+        auto createMesh = [&](int matIdx, bool hasTexCoords) -> void {
             if (meshIndices.empty()) return;
 
             // Transfer ownership before allocating or uploading any resources.
             // MeshCleanup also covers failures during allocation and upload.
             meshes.push_back({0});
+            meshMaterialIndices.push_back(matIdx);
             Mesh& mesh = meshes.back();
             mesh.vertexCount = static_cast<int>(meshVertices.size() / 3);
             mesh.triangleCount = static_cast<int>(meshIndices.size() / 3);
@@ -123,6 +173,12 @@ namespace Morf {
             memcpy(mesh.indices, meshIndices.data(), meshIndices.size() * sizeof(unsigned short));
             memcpy(mesh.normals, meshNormals.data(), meshNormals.size() * sizeof(float));
 
+            if (hasTexCoords && !meshTexCoords.empty()) {
+                mesh.texcoords = (float*)MemAlloc(meshTexCoords.size() * sizeof(float));
+                if (!mesh.texcoords) throw std::runtime_error("Failed to allocate render texture coordinates.");
+                memcpy(mesh.texcoords, meshTexCoords.data(), meshTexCoords.size() * sizeof(float));
+            }
+
             if (!meshColors.empty()) {
                 mesh.colors = static_cast<unsigned char*>(MemAlloc(meshColors.size()));
                 if (!mesh.colors) throw std::runtime_error("Failed to allocate render colors.");
@@ -132,6 +188,7 @@ namespace Morf {
             UploadMesh(&mesh, false);
 
             meshVertices.clear();
+            meshTexCoords.clear();
             meshIndices.clear();
             meshNormals.clear();
             meshColors.clear();
@@ -139,88 +196,137 @@ namespace Morf {
         };
 
         std::vector<float> contourVertices;
+        std::vector<Vector2> contourUvs;
         std::unique_ptr<TESStesselator, decltype(&tessDeleteTess)> tessOwner(tessNewTess(nullptr), tessDeleteTess);
         auto* tess = tessOwner.get();
         if (!tess) throw std::runtime_error("Failed to allocate tessellator.");
-        for (std::size_t face = 0; face < indices.size(); ++face) {
-            const auto& contour = indices[face];
-            const Color diffuse = faceColors.empty() ? WHITE : faceColors[face];
-            const auto packedColor = (static_cast<unsigned int>(diffuse.r) << 24) |
-                                     (static_cast<unsigned int>(diffuse.g) << 16) |
-                                     (static_cast<unsigned int>(diffuse.b) << 8) | diffuse.a;
-            int numVertices = static_cast<int>(contour.size());
 
-            contourVertices.clear();
-            contourVertices.reserve(numVertices * 3);
+        for (std::size_t b = 0; b < buckets.size(); ++b) {
+            const auto& bucket = buckets[b];
+            const bool isTextured = bucket.texture != nullptr;
 
-            for (std::size_t idx : contour) {
-                contourVertices.push_back(vertices[idx][0]);
-                contourVertices.push_back(vertices[idx][1]);
-                contourVertices.push_back(vertices[idx][2]);
-            }
+            for (std::size_t face : bucket.faces) {
+                const auto& contour = indices[face];
+                const Color baseColor = faceColors.empty() ? WHITE : faceColors[face];
+                // Preserve authored texture colors rather than multiplying by Kd.
+                const Color diffuse = isTextured ? Color{255, 255, 255, baseColor.a} : baseColor;
+                const auto packedColor = (static_cast<unsigned int>(diffuse.r) << 24) |
+                                         (static_cast<unsigned int>(diffuse.g) << 16) |
+                                         (static_cast<unsigned int>(diffuse.b) << 8) | diffuse.a;
+                const int numVertices = static_cast<int>(contour.size());
 
-            tessAddContour(tess, 3, contourVertices.data(), 3 * sizeof(float), numVertices);
-            if (!tessTesselate(tess, TESS_WINDING_ODD, TESS_POLYGONS, 3, 3, nullptr))
-                throw std::runtime_error("Failed to tessellate face.");
-
-            const float* tessVertices = tessGetVertices(tess);
-            const int* tessIndices = tessGetElements(tess);
-            int totalVertices = tessGetVertexCount(tess);
-            int totalTriangles = tessGetElementCount(tess);
-
-            if (totalTriangles < 0 || totalVertices < 0 || (totalTriangles > 0 && (!tessVertices || !tessIndices)))
-                throw std::runtime_error("Invalid tessellation output.");
-            for (std::size_t k = 0; k < 3 * static_cast<std::size_t>(totalTriangles); ++k)
-                if (tessIndices[k] < 0 || tessIndices[k] >= totalVertices)
-                    throw std::runtime_error("Invalid tessellation vertex index.");
-
-            Vector3 computedNormal = {0};
-            for (std::size_t i = 0; i < 3 * static_cast<std::size_t>(totalTriangles); ++i) {
-                // Flush only between triangles; a single large polygon can exceed 16-bit indices.
-                if (i % 3 == 0 && meshVertices.size() / 3 + 3 > USHRT_MAX) createMesh();
-                int idx = tessIndices[i];
-                Vector3 v = {tessVertices[(3 * idx)], tessVertices[(3 * idx) + 1], tessVertices[(3 * idx) + 2]};
-
-                // If it's the first index of a triangle, fetch the other two vertices to compute a normal
-                // for our shader, and re-use that normal for the remaining indices, repeat for each triangle
-                if (i % 3 == 0) {
-                    int idx1 = tessIndices[i + 1];
-                    int idx2 = tessIndices[i + 2];
-                    Vector3 v1 = {tessVertices[3 * (idx1)], tessVertices[(3 * idx1) + 1], tessVertices[(3 * idx1) + 2]};
-                    Vector3 v2 = {tessVertices[(3 * idx2)], tessVertices[(3 * idx2) + 1], tessVertices[(3 * idx2) + 2]};
-                    computedNormal =
-                        Vector3Normalize(Vector3CrossProduct(Vector3Subtract(v1, v), Vector3Subtract(v2, v)));
+                contourVertices.clear();
+                contourVertices.reserve(numVertices * 3);
+                contourUvs.clear();
+                if (isTextured) {
+                    const auto ref = faceSources[face];
+                    const auto& texCoords = preview->faceTexCoords(ref.side);
+                    contourUvs.reserve(numVertices);
+                    for (int k = 0; k < numVertices; ++k) {
+                        const auto vt = texCoords.corner(ref.sourceFace, static_cast<std::size_t>(k));
+                        // OBJ vt has bottom-left origin; OpenGL/Raylib images have top-left origin.
+                        contourUvs.push_back({vt.u, 1.0f - vt.v});
+                    }
                 }
 
-                VertexKey key{v, computedNormal, packedColor};
-                if (vertexMap.find(key) != vertexMap.end()) {
-                    meshIndices.push_back(vertexMap[key]);
-                } else {
-                    vertexMap[key] = meshVertices.size() / 3;
-                    meshIndices.push_back(meshVertices.size() / 3);
+                for (std::size_t idx : contour) {
+                    contourVertices.push_back(vertices[idx][0]);
+                    contourVertices.push_back(vertices[idx][1]);
+                    contourVertices.push_back(vertices[idx][2]);
+                }
 
-                    meshVertices.push_back(v.x);
-                    meshVertices.push_back(v.y);
-                    meshVertices.push_back(v.z);
+                tessAddContour(tess, 3, contourVertices.data(), 3 * sizeof(float), numVertices);
+                if (!tessTesselate(tess, TESS_WINDING_ODD, TESS_POLYGONS, 3, 3, nullptr))
+                    throw std::runtime_error("Failed to tessellate face.");
 
-                    meshNormals.push_back(computedNormal.x);
-                    meshNormals.push_back(computedNormal.y);
-                    meshNormals.push_back(computedNormal.z);
-                    if (!faceColors.empty())
-                        meshColors.insert(meshColors.end(), {diffuse.r, diffuse.g, diffuse.b, diffuse.a});
+                const float* tessVertices = tessGetVertices(tess);
+                const int* tessIndices = tessGetElements(tess);
+                const int* tessVertIndices = isTextured ? tessGetVertexIndices(tess) : nullptr;
+                const int totalVertices = tessGetVertexCount(tess);
+                const int totalTriangles = tessGetElementCount(tess);
+
+                if (totalTriangles < 0 || totalVertices < 0 || (totalTriangles > 0 && (!tessVertices || !tessIndices)))
+                    throw std::runtime_error("Invalid tessellation output.");
+                for (std::size_t k = 0; k < 3 * static_cast<std::size_t>(totalTriangles); ++k)
+                    if (tessIndices[k] < 0 || tessIndices[k] >= totalVertices)
+                        throw std::runtime_error("Invalid tessellation vertex index.");
+
+                Vector3 computedNormal = {0};
+                for (std::size_t i = 0; i < 3 * static_cast<std::size_t>(totalTriangles); ++i) {
+                    // Flush only between triangles; a single large polygon can exceed 16-bit indices.
+                    if (i % 3 == 0 && meshVertices.size() / 3 + 3 > USHRT_MAX)
+                        createMesh(static_cast<int>(b), isTextured);
+                    int idx = tessIndices[i];
+                    Vector3 v = {tessVertices[(3 * idx)], tessVertices[(3 * idx) + 1], tessVertices[(3 * idx) + 2]};
+                    Vector2 uv = {0.0f, 0.0f};
+                    if (isTextured) {
+                        const int origIdx = tessVertIndices ? tessVertIndices[idx] : TESS_UNDEF;
+                        if (origIdx >= 0 && origIdx < numVertices) {
+                            uv = contourUvs[static_cast<std::size_t>(origIdx)];
+                        } else {
+                            // Synthesized vertex (e.g. self-intersection): fall back to nearest contour corner UV.
+                            float bestDistSq = std::numeric_limits<float>::max();
+                            for (int k = 0; k < numVertices; ++k) {
+                                const float dx = v.x - contourVertices[3 * k];
+                                const float dy = v.y - contourVertices[3 * k + 1];
+                                const float dz = v.z - contourVertices[3 * k + 2];
+                                const float distSq = dx * dx + dy * dy + dz * dz;
+                                if (distSq < bestDistSq) {
+                                    bestDistSq = distSq;
+                                    uv = contourUvs[static_cast<std::size_t>(k)];
+                                }
+                            }
+                        }
+                    }
+
+                    // If it's the first index of a triangle, fetch the other two vertices to compute a normal
+                    // for our shader, and re-use that normal for the remaining indices, repeat for each triangle
+                    if (i % 3 == 0) {
+                        int idx1 = tessIndices[i + 1];
+                        int idx2 = tessIndices[i + 2];
+                        Vector3 v1 = {tessVertices[3 * (idx1)], tessVertices[(3 * idx1) + 1],
+                                      tessVertices[(3 * idx1) + 2]};
+                        Vector3 v2 = {tessVertices[(3 * idx2)], tessVertices[(3 * idx2) + 1],
+                                      tessVertices[(3 * idx2) + 2]};
+                        computedNormal =
+                            Vector3Normalize(Vector3CrossProduct(Vector3Subtract(v1, v), Vector3Subtract(v2, v)));
+                    }
+
+                    VertexKey key{v, computedNormal, uv, packedColor};
+                    if (vertexMap.find(key) != vertexMap.end()) {
+                        meshIndices.push_back(vertexMap[key]);
+                    } else {
+                        vertexMap[key] = meshVertices.size() / 3;
+                        meshIndices.push_back(meshVertices.size() / 3);
+
+                        meshVertices.push_back(v.x);
+                        meshVertices.push_back(v.y);
+                        meshVertices.push_back(v.z);
+
+                        if (isTextured) {
+                            meshTexCoords.push_back(uv.x);
+                            meshTexCoords.push_back(uv.y);
+                        }
+
+                        meshNormals.push_back(computedNormal.x);
+                        meshNormals.push_back(computedNormal.y);
+                        meshNormals.push_back(computedNormal.z);
+                        if (!faceColors.empty())
+                            meshColors.insert(meshColors.end(), {diffuse.r, diffuse.g, diffuse.b, diffuse.a});
+                    }
                 }
             }
+            createMesh(static_cast<int>(b), isTextured);
         }
         tessOwner.reset();
-        createMesh();
 
         if (meshes.empty()) return {0};
 
         model.transform = MatrixIdentity();
         model.meshCount = (int)meshes.size();
         model.meshes = (::Mesh*)MemAlloc(meshes.size() * sizeof(::Mesh));
-        model.materialCount = 1;
-        model.materials = (::Material*)MemAlloc(sizeof(::Material));
+        model.materialCount = (int)buckets.size();
+        model.materials = (::Material*)MemAlloc(buckets.size() * sizeof(::Material));
         model.meshMaterial = (int*)MemAlloc(meshes.size() * sizeof(int));
         if (!model.meshes || !model.materials || !model.meshMaterial) {
             MemFree(model.meshes);
@@ -229,19 +335,76 @@ namespace Morf {
             throw std::runtime_error("Failed to allocate render model.");
         }
         memcpy(model.meshes, meshes.data(), meshes.size() * sizeof(::Mesh));
-        model.materials[0] = LoadMaterialDefault();
-        if (!model.materials[0].maps) {
-            MemFree(model.meshes);
-            MemFree(model.materials);
-            MemFree(model.meshMaterial);
-            throw std::runtime_error("Failed to allocate render material.");
+        for (std::size_t i = 0; i < buckets.size(); ++i) {
+            model.materials[i] = LoadMaterialDefault();
+            if (!model.materials[i].maps) {
+                for (std::size_t j = 0; j < i; ++j) {
+                    MemFree(model.materials[j].maps);
+                }
+                MemFree(model.meshes);
+                MemFree(model.materials);
+                MemFree(model.meshMaterial);
+                throw std::runtime_error("Failed to allocate render material.");
+            }
+            model.materials[i].maps[MATERIAL_MAP_DIFFUSE].color = color;
+            if (buckets[i].texture) model.materials[i].maps[MATERIAL_MAP_DIFFUSE].texture = *buckets[i].texture;
         }
-        model.materials[0].maps[MATERIAL_MAP_DIFFUSE].color = color;
 
-        for (std::size_t i = 0; i < meshes.size(); ++i) model.meshMaterial[i] = 0;
+        for (std::size_t i = 0; i < meshes.size(); ++i) model.meshMaterial[i] = meshMaterialIndices[i];
 
         cleanup.transferred = true;
         return model;
+    }
+
+    const Texture2D* MeshRenderer::loadTexture(const std::filesystem::path& path) {
+        const std::string rawKey = path.string();
+        if (const auto memo = texturePathCache_.find(rawKey); memo != texturePathCache_.end()) return memo->second;
+
+        // Check existence before canonicalizing so 'missing/../image.png' cannot alias valid 'image.png'.
+        std::error_code statusError;
+        if (!std::filesystem::is_regular_file(path, statusError) || statusError) {
+            std::cerr << "WARNING: Diffuse texture '" << path.string() << "' could not be found; falling back to Kd.\n";
+            texturePathCache_.emplace(rawKey, nullptr);
+            return nullptr;
+        }
+
+        const std::string key = canonicalTextureKey(path);
+        const auto existing = textureCache_.find(key);
+        if (existing != textureCache_.end()) {
+            const Texture2D* ptr = existing->second ? &*existing->second : nullptr;
+            texturePathCache_.emplace(rawKey, ptr);
+            return ptr;
+        }
+
+        // Decode via the canonical path so symlink extension aliases behave identically regardless of load order.
+        Image image = LoadImage(key.c_str());
+        if (!image.data) {
+            std::cerr << "WARNING: Failed to decode diffuse texture '" << key << "'; falling back to Kd.\n";
+            texturePathCache_.emplace(rawKey, nullptr);
+            return nullptr;
+        }
+
+        Texture2D texture = LoadTextureFromImage(image);
+        UnloadImage(image);
+        if (texture.id == 0) {
+            std::cerr << "WARNING: Failed to upload diffuse texture '" << key << "'; falling back to Kd.\n";
+            texturePathCache_.emplace(rawKey, nullptr);
+            return nullptr;
+        }
+
+        SetTextureWrap(texture, TEXTURE_WRAP_REPEAT);
+        auto [it, inserted] = textureCache_.emplace(key, texture);
+        const Texture2D* ptr = &*it->second;
+        texturePathCache_.emplace(rawKey, ptr);
+        return ptr;
+    }
+
+    void MeshRenderer::unloadTextures() {
+        texturePathCache_.clear();
+        for (auto& [key, texture] : textureCache_) {
+            if (texture && texture->id != 0) UnloadTexture(*texture);
+        }
+        textureCache_.clear();
     }
 
     void MeshRenderer::createModels(const ComparisonSession& session) {
@@ -252,16 +415,44 @@ namespace Morf {
                                     Change change, bool common = false, bool overlay = false) {
             RenderGroup group;
             std::vector<Color> colors;
+            std::vector<const Texture2D*> textures;
+            std::vector<MaterialPreview::FaceRef> sources;
             Color defaultColor = LIGHTGRAY;
             if (preview_) {
                 const auto channel = [](float value) {
                     return static_cast<unsigned char>(std::lround(value * 255.0f));
                 };
+                const bool tryTextures = preview_->hasAnyDiffuseMaps();
+                bool anyTextured = false;
                 colors.reserve(faces.sources.size());
-                for (std::size_t source : faces.sources) {
-                    const auto rgb = common ? preview_->commonColor(side, source) : preview_->color(side, source);
+                if (tryTextures) {
+                    textures.reserve(faces.sources.size());
+                    sources.reserve(faces.sources.size());
+                }
+                for (std::size_t faceIdx = 0; faceIdx < faces.sources.size(); ++faceIdx) {
+                    const std::size_t source = faces.sources[faceIdx];
+                    const MaterialPreview::FaceRef ref =
+                        common ? preview_->commonFace(side, source) : MaterialPreview::FaceRef{side, source};
+                    const auto rgb = preview_->color(ref.side, ref.sourceFace);
                     colors.push_back({channel(rgb.r), channel(rgb.g), channel(rgb.b),
                                       static_cast<unsigned char>(overlay ? 195 : 255)});
+                    if (tryTextures) {
+                        const Texture2D* tex = nullptr;
+                        if (const auto* mapPath = preview_->diffuseMap(ref.side, ref.sourceFace)) {
+                            const auto& faceTexCoords = preview_->faceTexCoords(ref.side);
+                            if (faceTexCoords.hasFullFace(ref.sourceFace) &&
+                                faceTexCoords.cornerCount(ref.sourceFace) == faces.indices[faceIdx].size()) {
+                                tex = loadTexture(*mapPath);
+                            }
+                        }
+                        if (tex) anyTextured = true;
+                        textures.push_back(tex);
+                        sources.push_back(ref);
+                    }
+                }
+                if (!anyTextured) {
+                    textures.clear();
+                    sources.clear();
                 }
                 defaultColor = WHITE;
                 if (change != Change::None) {
@@ -289,7 +480,7 @@ namespace Morf {
                 defaultColor = {255, 0, 0, 180};
             }
 
-            group.model = buildModel(vertices, faces.indices, defaultColor, colors);
+            group.model = buildModel(vertices, faces.indices, defaultColor, colors, textures, sources, preview_);
             if (preview_ || change == Change::None) {
                 for (int i = 0; i < group.model.materialCount; ++i) group.model.materials[i].shader = lighting_;
             }
@@ -442,6 +633,7 @@ namespace Morf {
 
     MeshRenderer::~MeshRenderer() {
         unloadModels();
+        unloadTextures();
         if (lighting_.id) UnloadShader(lighting_);
     }
 
@@ -449,7 +641,15 @@ namespace Morf {
         bounds_.reset();
         for (auto* group : {&baseCommon_, &leftBaseCommon_, &rightBaseCommon_, &ourCommon_, &theirCommon_, &ourAdds_,
                             &ourRemoves_, &theirAdds_, &theirRemoves_}) {
-            if (group->model.meshCount) UnloadModel(group->model);
+            if (group->model.meshCount) {
+                for (int i = 0; i < group->model.materialCount; ++i) {
+                    if (group->model.materials[i].maps) {
+                        // Cached textures are owned by textureCache_; prevent UnloadModel from freeing them.
+                        group->model.materials[i].maps[MATERIAL_MAP_DIFFUSE].texture = Texture2D{};
+                    }
+                }
+                UnloadModel(group->model);
+            }
             *group = {};
         }
     }

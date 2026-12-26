@@ -76,8 +76,10 @@ int main(int argc, char* argv[]) {
         }
         const auto resolvedPaths = inputs.resolve(paths);
         for (std::size_t i = 0; i < paths.size(); ++i) timings.addInput(paths[i], resolvedPaths[i]);
-        if (subcommand == "diff") return Morf::Diff::run(resolvedPaths[0], resolvedPaths[1], benchmark, mtlPath);
-        return Morf::Merge::run(resolvedPaths[0], resolvedPaths[1], resolvedPaths[2], paths[1], benchmark, mtlPath);
+        if (subcommand == "diff")
+            return Morf::Diff::run(resolvedPaths[0], resolvedPaths[1], benchmark, mtlPath, {paths[0], paths[1]});
+        return Morf::Merge::run(resolvedPaths[0], resolvedPaths[1], resolvedPaths[2], paths[1], benchmark, mtlPath,
+                                {paths[0], paths[1], paths[2]});
     } catch (const std::exception& e) {
         timings.markFailed();
         std::cerr << "Error: " << e.what() << '\n';
@@ -132,7 +134,7 @@ int help(const std::string& subcommand) {
                   << "  -h, --help    Show this help message\n"
                   << "  --timings     Report processing phases (available in Release builds)\n"
                   << "  --benchmark   Diff/merge processing only; no viewer or merge output\n"
-                  << "  --mtl <file>  Preview diffuse colors from one shared material library\n"
+                  << "  --mtl <file>  Override per-input .mtl sidecars with one shared material library\n"
                   << "  --            Treat remaining arguments as file paths\n";
         return 0;
     } else if (subcommand == "init") {
