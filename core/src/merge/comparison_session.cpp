@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -17,6 +18,8 @@
 
 namespace Morf {
     namespace {
+        std::atomic<std::uint64_t> nextSessionId{1};
+
         enum class FaceAction : std::uint8_t {
             Discard,
             MatchedInactive,
@@ -178,7 +181,8 @@ namespace Morf {
                                          const std::array<const std::vector<std::vector<std::size_t>>*, 6>& indicePtrs,
                                          const std::string& mode, const std::array<const DeltaSources*, 2>& sources)
         : baseVertices_(requireVertices(verticePtrs[0])), leftVertices_(requireVertices(verticePtrs[1])),
-          rightVertices_(requireVertices(verticePtrs[2])), mode_(mode) {
+          rightVertices_(requireVertices(verticePtrs[2])), mode_(mode),
+          sessionId_(nextSessionId.fetch_add(1, std::memory_order_relaxed)) {
         ScopedPhase phase("Prepare session");
         if (mode_ != "diff" && mode_ != "merge") throw std::invalid_argument("Invalid session mode.");
         // Common and removed faces use base indices; additions use their own side.
@@ -406,7 +410,26 @@ namespace Morf {
 
         const int total = getTotalConflicts();
         selected_ = total > 0 ? std::min(selected_, total - 1) : 0;
+        for (auto& rev : revisions_) ++rev;
     }
+
+    ComparisonSession::ComparisonSession(const ComparisonSession& other)
+        : baseVertices_(other.baseVertices_), leftVertices_(other.leftVertices_), rightVertices_(other.rightVertices_),
+          inactiveBaseIndices_(other.inactiveBaseIndices_), inactiveLeftIndices_(other.inactiveLeftIndices_),
+          inactiveRightIndices_(other.inactiveRightIndices_), activeLeftAdds_(other.activeLeftAdds_),
+          activeLeftRemoves_(other.activeLeftRemoves_), activeRightAdds_(other.activeRightAdds_),
+          activeRightRemoves_(other.activeRightRemoves_), mode_(other.mode_),
+          sessionId_(nextSessionId.fetch_add(1, std::memory_order_relaxed)), revisions_{}, selected_(other.selected_) {}
+
+    ComparisonSession::ComparisonSession(ComparisonSession&& other) noexcept
+        : baseVertices_(other.baseVertices_), leftVertices_(other.leftVertices_), rightVertices_(other.rightVertices_),
+          inactiveBaseIndices_(std::move(other.inactiveBaseIndices_)),
+          inactiveLeftIndices_(std::move(other.inactiveLeftIndices_)),
+          inactiveRightIndices_(std::move(other.inactiveRightIndices_)),
+          activeLeftAdds_(std::move(other.activeLeftAdds_)), activeLeftRemoves_(std::move(other.activeLeftRemoves_)),
+          activeRightAdds_(std::move(other.activeRightAdds_)),
+          activeRightRemoves_(std::move(other.activeRightRemoves_)), mode_(other.mode_),
+          sessionId_(std::exchange(other.sessionId_, 0)), revisions_(other.revisions_), selected_(other.selected_) {}
 
     int ComparisonSession::getTotalConflicts() const {
         return activeLeftAdds_.size() + activeLeftRemoves_.size() + activeRightAdds_.size() +
@@ -430,14 +453,20 @@ namespace Morf {
         if (idx < activeLeftAdds_.size()) {
             inactiveLeftIndices_.take(activeLeftAdds_, idx);
             activeLeftAdds_.erase(idx);
+            bumpRevision(FaceBucket::OurBase);
+            bumpRevision(FaceBucket::OurAdds);
         } else if ((idx -= activeLeftAdds_.size()) < activeLeftRemoves_.size()) {
             activeLeftRemoves_.erase(idx);
+            bumpRevision(FaceBucket::OurRemoves);
         } else if ((idx -= activeLeftRemoves_.size()) < activeRightAdds_.size()) {
             activeRightAdds_.erase(idx);
+            bumpRevision(FaceBucket::TheirAdds);
         } else {
             idx -= activeRightAdds_.size();
             inactiveBaseIndices_.take(activeRightRemoves_, idx);
             activeRightRemoves_.erase(idx);
+            bumpRevision(FaceBucket::CommonBase);
+            bumpRevision(FaceBucket::TheirRemoves);
         }
         if (getTotalConflicts() > 0 && selected_ >= getTotalConflicts()) selected_ = getTotalConflicts() - 1;
     }
@@ -448,15 +477,21 @@ namespace Morf {
 
         if (idx < activeLeftAdds_.size()) {
             activeLeftAdds_.erase(idx);
+            bumpRevision(FaceBucket::OurAdds);
         } else if ((idx -= activeLeftAdds_.size()) < activeLeftRemoves_.size()) {
             inactiveBaseIndices_.take(activeLeftRemoves_, idx);
             activeLeftRemoves_.erase(idx);
+            bumpRevision(FaceBucket::CommonBase);
+            bumpRevision(FaceBucket::OurRemoves);
         } else if ((idx -= activeLeftRemoves_.size()) < activeRightAdds_.size()) {
             inactiveRightIndices_.take(activeRightAdds_, idx);
             activeRightAdds_.erase(idx);
+            bumpRevision(FaceBucket::TheirBase);
+            bumpRevision(FaceBucket::TheirAdds);
         } else {
             idx -= activeRightAdds_.size();
             activeRightRemoves_.erase(idx);
+            bumpRevision(FaceBucket::TheirRemoves);
         }
         if (getTotalConflicts() > 0 && selected_ >= getTotalConflicts()) selected_ = getTotalConflicts() - 1;
     }

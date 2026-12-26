@@ -984,3 +984,112 @@ TEST_CASE("Spatial sweep keeps pairwise fallback for imbalanced groups and match
     requireMatchesOracle(merge);
     REQUIRE(merge.session.getOurAddedFaces().sources == std::vector<std::size_t>{0, 1});
 }
+
+TEST_CASE("ComparisonSession revisions identify only mutated face buckets across decisions", "[merge]") {
+    auto makeFourBranchMerge = []() {
+        PolygonMesh base, ours, theirs;
+        // Face A at x=0..1 (removed by ours, kept by theirs)
+        appendFace(base, axisTri(0, 0.0f, 1.0f, 0.0f, 1.0f));
+        // Face B at x=10..11 (removed by theirs, kept by ours)
+        appendFace(base, axisTri(0, 10.0f, 11.0f, 0.0f, 1.0f));
+
+        // Ours keeps B, removes A, and adds A_conflict overlapping B (theirRemove).
+        appendFace(ours, axisTri(0, 10.0f, 11.0f, 0.0f, 1.0f));
+        appendFace(ours, axisTri(0, 10.25f, 11.25f, 0.0f, 1.0f));
+
+        // Theirs keeps A, removes B, and adds B_conflict overlapping A (ourRemove).
+        appendFace(theirs, axisTri(0, 0.0f, 1.0f, 0.0f, 1.0f));
+        appendFace(theirs, axisTri(0, 0.25f, 1.25f, 0.0f, 1.0f));
+
+        return TrackedMergeCase(std::move(base), std::move(ours), std::move(theirs));
+    };
+
+    const auto rev = [](const ComparisonSession& s, ComparisonSession::FaceBucket b) {
+        return s.getFaceRevisions()[static_cast<std::size_t>(b)];
+    };
+    const auto expectOnlyChanged = [&](const ComparisonSession::FaceRevisions& before,
+                                       const ComparisonSession::FaceRevisions& after,
+                                       std::initializer_list<ComparisonSession::FaceBucket> changedBuckets) {
+        for (std::size_t i = 0; i < ComparisonSession::faceBucketCount; ++i) {
+            bool expectDiff = false;
+            for (auto b : changedBuckets) {
+                if (static_cast<std::size_t>(b) == i) expectDiff = true;
+            }
+            if (expectDiff) {
+                REQUIRE(after[i] == before[i] + 1);
+            } else {
+                REQUIRE(after[i] == before[i]);
+            }
+        }
+    };
+
+    auto mOurs = makeFourBranchMerge();
+    auto mTheirs = makeFourBranchMerge();
+    REQUIRE(mOurs.session.getSessionId() != 0);
+    REQUIRE(mOurs.session.getSessionId() != mTheirs.session.getSessionId());
+    REQUIRE(mOurs.session.getTotalConflicts() == 4);
+
+    // mOurs: acceptOurs on each of the 4 branches in order (ourAdd, ourRemove, theirAdd, theirRemove).
+    auto before = mOurs.session.getFaceRevisions();
+    mOurs.session.acceptOurs(); // ourAdd -> moves to ourBase
+    expectOnlyChanged(before, mOurs.session.getFaceRevisions(),
+                      {ComparisonSession::FaceBucket::OurBase, ComparisonSession::FaceBucket::OurAdds});
+    before = mOurs.session.getFaceRevisions();
+    mOurs.session.acceptOurs(); // ourRemove -> discarded
+    expectOnlyChanged(before, mOurs.session.getFaceRevisions(), {ComparisonSession::FaceBucket::OurRemoves});
+    before = mOurs.session.getFaceRevisions();
+    mOurs.session.acceptOurs(); // theirAdd -> discarded
+    expectOnlyChanged(before, mOurs.session.getFaceRevisions(), {ComparisonSession::FaceBucket::TheirAdds});
+    before = mOurs.session.getFaceRevisions();
+    mOurs.session.acceptOurs(); // theirRemove -> restored to commonBase
+    expectOnlyChanged(before, mOurs.session.getFaceRevisions(),
+                      {ComparisonSession::FaceBucket::CommonBase, ComparisonSession::FaceBucket::TheirRemoves});
+    REQUIRE(mOurs.session.isResolved());
+    REQUIRE(rev(mOurs.session, ComparisonSession::FaceBucket::CommonBase) == before[0] + 1);
+
+    // mTheirs: acceptTheirs on each of the 4 branches in order (ourAdd, ourRemove, theirAdd, theirRemove).
+    before = mTheirs.session.getFaceRevisions();
+    mTheirs.session.acceptTheirs(); // ourAdd -> discarded
+    expectOnlyChanged(before, mTheirs.session.getFaceRevisions(), {ComparisonSession::FaceBucket::OurAdds});
+    before = mTheirs.session.getFaceRevisions();
+    mTheirs.session.acceptTheirs(); // ourRemove -> restored to commonBase
+    expectOnlyChanged(before, mTheirs.session.getFaceRevisions(),
+                      {ComparisonSession::FaceBucket::CommonBase, ComparisonSession::FaceBucket::OurRemoves});
+    before = mTheirs.session.getFaceRevisions();
+    mTheirs.session.acceptTheirs(); // theirAdd -> moves to theirBase
+    expectOnlyChanged(before, mTheirs.session.getFaceRevisions(),
+                      {ComparisonSession::FaceBucket::TheirBase, ComparisonSession::FaceBucket::TheirAdds});
+    before = mTheirs.session.getFaceRevisions();
+    mTheirs.session.acceptTheirs(); // theirRemove -> discarded
+    expectOnlyChanged(before, mTheirs.session.getFaceRevisions(), {ComparisonSession::FaceBucket::TheirRemoves});
+    REQUIRE(mTheirs.session.isResolved());
+}
+
+TEST_CASE("ComparisonSession copies receive distinct cache identities and moves invalidate source", "[merge]") {
+    PolygonMesh base, ours, theirs;
+    appendFace(base, axisTri(0, 0.0f, 1.0f, 0.0f, 1.0f));
+    appendFace(base, axisTri(0, 10.0f, 11.0f, 0.0f, 1.0f));
+    appendFace(ours, axisTri(0, 10.0f, 11.0f, 0.0f, 1.0f));
+    appendFace(ours, axisTri(0, 10.25f, 11.25f, 0.0f, 1.0f));
+    appendFace(theirs, axisTri(0, 0.0f, 1.0f, 0.0f, 1.0f));
+    appendFace(theirs, axisTri(0, 0.25f, 1.25f, 0.0f, 1.0f));
+
+    TrackedMergeCase merge(std::move(base), std::move(ours), std::move(theirs));
+    const auto origId = merge.session.getSessionId();
+    ComparisonSession copy(merge.session);
+    REQUIRE(copy.getSessionId() != 0);
+    REQUIRE(copy.getSessionId() != origId);
+    for (auto rev : copy.getFaceRevisions()) REQUIRE(rev == 0);
+
+    // Divergent choices on the same starting conflict bucket keep independent IDs and revisions.
+    merge.session.acceptOurs();
+    copy.acceptTheirs();
+    REQUIRE(merge.session.getOurBaseFaces().indices.size() == 1);
+    REQUIRE(copy.getOurBaseFaces().indices.empty());
+    REQUIRE(merge.session.getSessionId() != copy.getSessionId());
+
+    const auto copyId = copy.getSessionId();
+    ComparisonSession moved(std::move(copy));
+    REQUIRE(moved.getSessionId() == copyId);
+    REQUIRE(copy.getSessionId() == 0);
+}

@@ -202,7 +202,7 @@ namespace Morf {
                     session.acceptOurs();
                 else
                     session.acceptTheirs();
-                renderer.createModels(session);
+                renderer.updateModels(session);
                 const bool nowSplit = !session.isResolved();
                 if (!nowSplit) {
                     const auto nextLayout = ui.layout(screenWidth, screenHeight, false);
